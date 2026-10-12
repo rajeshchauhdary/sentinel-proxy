@@ -1,0 +1,42 @@
+# Compiled binaries and libraries
+bin/
+dist/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Go build artifacts
+*.test
+__debug_bin*
+
+# Python & Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.joblib
+*.onnx
+
+# Node & Frontend (Next.js)
+node_modules/
+.next/
+out/
+
+# Environment Variables & Secrets
+.env
+.env.local
+*.pem
+*.key
+
+# Operating System & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# Private College Internship Documentation (Kept Local Only)
+docs/internship/
