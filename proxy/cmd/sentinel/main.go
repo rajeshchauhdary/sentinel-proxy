@@ -326,6 +326,31 @@ func hasThreatPattern(r *http.Request) bool {
 	return false
 }
 
+func hasBlockedUserAgent(r *http.Request) bool {
+	ua := strings.ToLower(r.Header.Get("User-Agent"))
+	if ua == "" {
+		return false
+	}
+	blockedAgents := []string{
+		"sqlmap",
+		"nikto",
+		"nmap",
+		"masscan",
+		"dirbuster",
+		"gobuster",
+		"ffuf",
+		"wpscan",
+		"acunetix",
+		"nessus",
+	}
+	for _, agent := range blockedAgents {
+		if strings.Contains(ua, agent) {
+			return true
+		}
+	}
+	return false
+}
+
 func setSecurityHeaders(w http.ResponseWriter) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
@@ -419,7 +444,7 @@ func main() {
 			return
 		}
 
-		if isBlockedPath(r.URL.Path) || hasThreatPattern(r) {
+		if isBlockedPath(r.URL.Path) || hasThreatPattern(r) || hasBlockedUserAgent(r) {
 			stats.b403.Add(1)
 			writeJSONError(w, http.StatusForbidden, "request_blocked", "Request blocked by security policy")
 			log.Printf("[PROXY] %s %s from %s -> status=403 (%s)",
