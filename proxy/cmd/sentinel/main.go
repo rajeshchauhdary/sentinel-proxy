@@ -391,30 +391,14 @@ func getEnvInt64(key string, fallback int64) int64 {
 	return fallback
 }
 
-func main() {
-	listenAddr := getEnv("LISTEN_ADDR", ":8080")
-	defaultBackend := getEnv("BACKEND_URL", "http://localhost:8081")
-	backendList := getEnv("BACKEND_URLS", defaultBackend)
-	rpm := getEnvInt("RATE_LIMIT_RPM", 10)
-	burst := getEnvInt("RATE_LIMIT_BURST", 5)
-	maxBodyBytes := getEnvInt64("MAX_BODY_BYTES", 1048576)
-	healthIntervalSec := getEnvInt("HEALTH_CHECK_INTERVAL_SEC", 5)
-	blocklist := newIPBlocklist(getEnv("BLOCKED_IPS", ""))
-
-	stats := &statsTracker{}
-	pool, err := newBackendPool(backendList, stats)
-	if err != nil {
-		log.Fatalf("Invalid backend configuration %q: %v", backendList, err)
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	pool.startHealthChecks(ctx, time.Duration(healthIntervalSec)*time.Second)
-
-	limiter := newRateLimiter(rpm, burst)
-
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func buildProxyHandler(
+	pool *backendPool,
+	limiter *rateLimiter,
+	stats *statsTracker,
+	blocklist *ipBlocklist,
+	maxBodyBytes int64,
+) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		ip := clientIP(r)
 		setSecurityHeaders(w)
@@ -482,6 +466,31 @@ func main() {
 		log.Printf("[PROXY] %s %s from %s -> backend=%s status=%d (%s)",
 			r.Method, r.URL.Path, ip, targetNode.rawURL, rec.status, duration)
 	})
+}
+
+func main() {
+	listenAddr := getEnv("LISTEN_ADDR", ":8080")
+	defaultBackend := getEnv("BACKEND_URL", "http://localhost:8081")
+	backendList := getEnv("BACKEND_URLS", defaultBackend)
+	rpm := getEnvInt("RATE_LIMIT_RPM", 10)
+	burst := getEnvInt("RATE_LIMIT_BURST", 5)
+	maxBodyBytes := getEnvInt64("MAX_BODY_BYTES", 1048576)
+	healthIntervalSec := getEnvInt("HEALTH_CHECK_INTERVAL_SEC", 5)
+	blocklist := newIPBlocklist(getEnv("BLOCKED_IPS", ""))
+
+	stats := &statsTracker{}
+	pool, err := newBackendPool(backendList, stats)
+	if err != nil {
+		log.Fatalf("Invalid backend configuration %q: %v", backendList, err)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool.startHealthChecks(ctx, time.Duration(healthIntervalSec)*time.Second)
+
+	limiter := newRateLimiter(rpm, burst)
+	handler := buildProxyHandler(pool, limiter, stats, blocklist, maxBodyBytes)
 
 	srv := &http.Server{
 		Addr:              listenAddr,

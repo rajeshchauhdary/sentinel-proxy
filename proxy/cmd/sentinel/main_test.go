@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -111,5 +114,112 @@ func TestBackendPoolFailover(t *testing.T) {
 	pool.backends[1].healthy.Store(false)
 	if pool.nextHealthy() != nil {
 		t.Fatal("expected nil when all backends are unhealthy")
+	}
+}
+
+func TestHandlerEndToEndRoutingAndStats(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Real-IP") == "" {
+			t.Error("expected X-Real-IP header to be forwarded to backend")
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer backend.Close()
+
+	stats := &statsTracker{}
+	pool, err := newBackendPool(backend.URL, stats)
+	if err != nil {
+		t.Fatalf("failed to create backend pool: %v", err)
+	}
+	handler := buildProxyHandler(pool, newRateLimiter(60, 10), stats, newIPBlocklist(""), 1024)
+
+	// 1. Allowed request -> 200 + security headers
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	req.RemoteAddr = "127.0.0.1:50001"
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if rec.Header().Get("X-Sentinel-Proxy") != "active" {
+		t.Error("expected X-Sentinel-Proxy: active response header")
+	}
+
+	// 2. Disallowed method -> 405 JSON
+	traceReq := httptest.NewRequest(http.MethodTrace, "/health", nil)
+	traceReq.RemoteAddr = "127.0.0.1:50001"
+	traceRec := httptest.NewRecorder()
+	handler.ServeHTTP(traceRec, traceReq)
+	if traceRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405, got %d", traceRec.Code)
+	}
+
+	// 3. Stats endpoint -> JSON snapshot
+	statsReq := httptest.NewRequest(http.MethodGet, "/_sentinel/stats", nil)
+	statsRec := httptest.NewRecorder()
+	handler.ServeHTTP(statsRec, statsReq)
+	if statsRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /_sentinel/stats, got %d", statsRec.Code)
+	}
+
+	var snap trafficStats
+	if err := json.Unmarshal(statsRec.Body.Bytes(), &snap); err != nil {
+		t.Fatalf("failed to decode stats JSON: %v", err)
+	}
+	if snap.TotalRequests != 2 || snap.Allowed != 1 || snap.Method405 != 1 {
+		t.Fatalf("unexpected stats snapshot: %+v", snap)
+	}
+}
+
+func TestHandlerRateLimitBodyLimitAndAllBackendsDown(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+
+	stats := &statsTracker{}
+	pool, err := newBackendPool(backend.URL, stats)
+	if err != nil {
+		t.Fatalf("failed to create backend pool: %v", err)
+	}
+	handler := buildProxyHandler(pool, newRateLimiter(60, 1), stats, newIPBlocklist(""), 8)
+
+	// First request allowed (consumes burst token 1)
+	r1 := httptest.NewRequest(http.MethodGet, "/health", nil)
+	r1.RemoteAddr = "10.0.0.5:1234"
+	w1 := httptest.NewRecorder()
+	handler.ServeHTTP(w1, r1)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("expected 200 on first request, got %d", w1.Code)
+	}
+
+	// Second immediate request rate-limited -> 429
+	r2 := httptest.NewRequest(http.MethodGet, "/health", nil)
+	r2.RemoteAddr = "10.0.0.5:1234"
+	w2 := httptest.NewRecorder()
+	handler.ServeHTTP(w2, r2)
+	if w2.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on second request, got %d", w2.Code)
+	}
+
+	// Oversized body -> 413
+	r3 := httptest.NewRequest(http.MethodPost, "/health", bytes.NewBufferString(strings.Repeat("a", 32)))
+	r3.RemoteAddr = "10.0.0.6:1234"
+	w3 := httptest.NewRecorder()
+	handler.ServeHTTP(w3, r3)
+	if w3.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 on oversized payload, got %d", w3.Code)
+	}
+
+	// Mark backend unhealthy -> 503
+	pool.backends[0].healthy.Store(false)
+	r4 := httptest.NewRequest(http.MethodGet, "/health", nil)
+	r4.RemoteAddr = "10.0.0.7:1234"
+	w4 := httptest.NewRecorder()
+	handler.ServeHTTP(w4, r4)
+	if w4.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when all backends unhealthy, got %d", w4.Code)
 	}
 }
