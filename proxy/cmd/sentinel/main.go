@@ -29,6 +29,16 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
+func writeJSONError(w http.ResponseWriter, status int, code string, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error":   code,
+		"message": message,
+		"status":  status,
+	})
+}
+
 type ipBucket struct {
 	tokens    float64
 	lastCheck time.Time
@@ -141,10 +151,10 @@ func newBackendPool(rawList string, stats *statsTracker) (*backendPool, error) {
 			var maxBytesErr *http.MaxBytesError
 			if errors.As(proxyErr, &maxBytesErr) {
 				stats.p413.Add(1)
-				http.Error(w, "Request entity too large", http.StatusRequestEntityTooLarge)
+				writeJSONError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "Request body exceeds maximum allowed size")
 				return
 			}
-			http.Error(w, "Bad gateway", http.StatusBadGateway)
+			writeJSONError(w, http.StatusBadGateway, "bad_gateway", "Upstream backend error")
 		}
 
 		node := &backendNode{
@@ -395,7 +405,7 @@ func main() {
 
 		if blocklist.isBlocked(ip) {
 			stats.b403.Add(1)
-			http.Error(w, "Forbidden", http.StatusForbidden)
+			writeJSONError(w, http.StatusForbidden, "ip_blocked", "Client IP is blocked")
 			log.Printf("[PROXY] %s %s from %s -> status=403 blocked IP (%s)",
 				r.Method, r.URL.Path, ip, time.Since(start))
 			return
@@ -403,7 +413,7 @@ func main() {
 
 		if !isAllowedMethod(r.Method) {
 			stats.m405.Add(1)
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "HTTP method is not allowed")
 			log.Printf("[PROXY] %s %s from %s -> status=405 (%s)",
 				r.Method, r.URL.Path, ip, time.Since(start))
 			return
@@ -411,7 +421,7 @@ func main() {
 
 		if isBlockedPath(r.URL.Path) || hasThreatPattern(r) {
 			stats.b403.Add(1)
-			http.Error(w, "Forbidden", http.StatusForbidden)
+			writeJSONError(w, http.StatusForbidden, "request_blocked", "Request blocked by security policy")
 			log.Printf("[PROXY] %s %s from %s -> status=403 (%s)",
 				r.Method, r.URL.Path, ip, time.Since(start))
 			return
@@ -419,7 +429,7 @@ func main() {
 
 		if !limiter.allow(ip) {
 			stats.r429.Add(1)
-			http.Error(w, "Rate limit exceeded", http.StatusTooManyRequests)
+			writeJSONError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Rate limit exceeded")
 			log.Printf("[PROXY] %s %s from %s -> status=429 (%s)",
 				r.Method, r.URL.Path, ip, time.Since(start))
 			return
@@ -428,7 +438,7 @@ func main() {
 		targetNode := pool.nextHealthy()
 		if targetNode == nil {
 			stats.u503.Add(1)
-			http.Error(w, "All backends unavailable", http.StatusServiceUnavailable)
+			writeJSONError(w, http.StatusServiceUnavailable, "backends_unavailable", "All backends unavailable")
 			log.Printf("[PROXY] %s %s from %s -> status=503 no healthy backend (%s)",
 				r.Method, r.URL.Path, ip, time.Since(start))
 			return
