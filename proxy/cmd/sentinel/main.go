@@ -79,12 +79,14 @@ func (rl *rateLimiter) allow(ip string) bool {
 }
 
 type trafficStats struct {
-	TotalRequests  uint64 `json:"total_requests"`
-	Allowed        uint64 `json:"allowed"`
-	Blocked403     uint64 `json:"blocked_403"`
-	Method405      uint64 `json:"method_rejected_405"`
-	RateLimited429 uint64 `json:"rate_limited_429"`
-	PayloadTooBig  uint64 `json:"payload_too_large_413"`
+	TotalRequests    uint64   `json:"total_requests"`
+	Allowed          uint64   `json:"allowed"`
+	Blocked403       uint64   `json:"blocked_403"`
+	Method405        uint64   `json:"method_rejected_405"`
+	RateLimited429   uint64   `json:"rate_limited_429"`
+	PayloadTooBig    uint64   `json:"payload_too_large_413"`
+	BackendDown503   uint64   `json:"backend_unavailable_503"`
+	HealthyBackends  []string `json:"healthy_backends"`
 }
 
 type statsTracker struct {
@@ -94,16 +96,152 @@ type statsTracker struct {
 	m405    atomic.Uint64
 	r429    atomic.Uint64
 	p413    atomic.Uint64
+	u503    atomic.Uint64
 }
 
-func (s *statsTracker) snapshot() trafficStats {
+type backendNode struct {
+	rawURL  string
+	url     *url.URL
+	proxy   *httputil.ReverseProxy
+	healthy atomic.Bool
+}
+
+type backendPool struct {
+	backends []*backendNode
+	rrIndex  atomic.Uint64
+}
+
+func newBackendPool(rawList string, stats *statsTracker) (*backendPool, error) {
+	parts := strings.Split(rawList, ",")
+	var nodes []*backendNode
+
+	for _, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		if trimmed == "" {
+			continue
+		}
+		parsedURL, err := url.Parse(trimmed)
+		if err != nil {
+			return nil, err
+		}
+
+		rp := httputil.NewSingleHostReverseProxy(parsedURL)
+		origDirector := rp.Director
+		rp.Director = func(req *http.Request) {
+			origDirector(req)
+			ip := clientIP(req)
+			if prior := req.Header.Get("X-Forwarded-For"); prior != "" {
+				req.Header.Set("X-Forwarded-For", prior+", "+ip)
+			} else {
+				req.Header.Set("X-Forwarded-For", ip)
+			}
+			req.Header.Set("X-Real-IP", ip)
+		}
+		rp.ErrorHandler = func(w http.ResponseWriter, r *http.Request, proxyErr error) {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(proxyErr, &maxBytesErr) {
+				stats.p413.Add(1)
+				http.Error(w, "Request entity too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			http.Error(w, "Bad gateway", http.StatusBadGateway)
+		}
+
+		node := &backendNode{
+			rawURL: trimmed,
+			url:    parsedURL,
+			proxy:  rp,
+		}
+		node.healthy.Store(true)
+		nodes = append(nodes, node)
+	}
+
+	if len(nodes) == 0 {
+		return nil, errors.New("no valid backends configured")
+	}
+
+	return &backendPool{backends: nodes}, nil
+}
+
+func (p *backendPool) nextHealthy() *backendNode {
+	count := uint64(len(p.backends))
+	start := p.rrIndex.Add(1) - 1
+	for i := uint64(0); i < count; i++ {
+		idx := (start + i) % count
+		node := p.backends[idx]
+		if node.healthy.Load() {
+			return node
+		}
+	}
+	return nil
+}
+
+func (p *backendPool) healthyURLs() []string {
+	var out []string
+	for _, node := range p.backends {
+		if node.healthy.Load() {
+			out = append(out, node.rawURL)
+		}
+	}
+	return out
+}
+
+func (p *backendPool) startHealthChecks(ctx context.Context, interval time.Duration) {
+	client := &http.Client{Timeout: 2 * time.Second}
+
+	probe := func() {
+		for _, node := range p.backends {
+			healthURL := strings.TrimRight(node.rawURL, "/") + "/health"
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
+			if err != nil {
+				node.healthy.Store(false)
+				continue
+			}
+
+			resp, err := client.Do(req)
+			if err != nil {
+				if node.healthy.Swap(false) {
+					log.Printf("[HEALTH] backend %s marked UNHEALTHY (%v)", node.rawURL, err)
+				}
+				continue
+			}
+			_ = resp.Body.Close()
+
+			isOK := resp.StatusCode >= 200 && resp.StatusCode < 300
+			prev := node.healthy.Swap(isOK)
+			if isOK && !prev {
+				log.Printf("[HEALTH] backend %s marked HEALTHY", node.rawURL)
+			} else if !isOK && prev {
+				log.Printf("[HEALTH] backend %s marked UNHEALTHY (status=%d)", node.rawURL, resp.StatusCode)
+			}
+		}
+	}
+
+	probe()
+	ticker := time.NewTicker(interval)
+	go func() {
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				probe()
+			}
+		}
+	}()
+}
+
+func (s *statsTracker) snapshot(pool *backendPool) trafficStats {
 	return trafficStats{
-		TotalRequests:  s.total.Load(),
-		Allowed:        s.allowed.Load(),
-		Blocked403:     s.b403.Load(),
-		Method405:      s.m405.Load(),
-		RateLimited429: s.r429.Load(),
-		PayloadTooBig:  s.p413.Load(),
+		TotalRequests:   s.total.Load(),
+		Allowed:         s.allowed.Load(),
+		Blocked403:      s.b403.Load(),
+		Method405:       s.m405.Load(),
+		RateLimited429:  s.r429.Load(),
+		PayloadTooBig:   s.p413.Load(),
+		BackendDown503:  s.u503.Load(),
+		HealthyBackends: pool.healthyURLs(),
 	}
 }
 
@@ -193,42 +331,26 @@ func getEnvInt64(key string, fallback int64) int64 {
 
 func main() {
 	listenAddr := getEnv("LISTEN_ADDR", ":8080")
-	backendURL := getEnv("BACKEND_URL", "http://localhost:8081")
+	defaultBackend := getEnv("BACKEND_URL", "http://localhost:8081")
+	backendList := getEnv("BACKEND_URLS", defaultBackend)
 	rpm := getEnvInt("RATE_LIMIT_RPM", 10)
 	burst := getEnvInt("RATE_LIMIT_BURST", 5)
 	maxBodyBytes := getEnvInt64("MAX_BODY_BYTES", 1048576)
+	healthIntervalSec := getEnvInt("HEALTH_CHECK_INTERVAL_SEC", 5)
 	blocklist := newIPBlocklist(getEnv("BLOCKED_IPS", ""))
 
-	targetURL, err := url.Parse(backendURL)
-	if err != nil {
-		log.Fatalf("Invalid backend target URL %q: %v", backendURL, err)
-	}
-
-	proxy := httputil.NewSingleHostReverseProxy(targetURL)
-	limiter := newRateLimiter(rpm, burst)
 	stats := &statsTracker{}
-
-	originalDirector := proxy.Director
-	proxy.Director = func(req *http.Request) {
-		originalDirector(req)
-		ip := clientIP(req)
-		if prior := req.Header.Get("X-Forwarded-For"); prior != "" {
-			req.Header.Set("X-Forwarded-For", prior+", "+ip)
-		} else {
-			req.Header.Set("X-Forwarded-For", ip)
-		}
-		req.Header.Set("X-Real-IP", ip)
+	pool, err := newBackendPool(backendList, stats)
+	if err != nil {
+		log.Fatalf("Invalid backend configuration %q: %v", backendList, err)
 	}
 
-	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, proxyErr error) {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(proxyErr, &maxBytesErr) {
-			stats.p413.Add(1)
-			http.Error(w, "Request entity too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, "Bad gateway", http.StatusBadGateway)
-	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool.startHealthChecks(ctx, time.Duration(healthIntervalSec)*time.Second)
+
+	limiter := newRateLimiter(rpm, burst)
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -237,7 +359,7 @@ func main() {
 
 		if r.URL.Path == "/_sentinel/stats" && r.Method == http.MethodGet {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(stats.snapshot())
+			_ = json.NewEncoder(w).Encode(stats.snapshot(pool))
 			log.Printf("[PROXY] %s %s from %s -> status=200 (%s)",
 				r.Method, r.URL.Path, ip, time.Since(start))
 			return
@@ -277,17 +399,26 @@ func main() {
 			return
 		}
 
+		targetNode := pool.nextHealthy()
+		if targetNode == nil {
+			stats.u503.Add(1)
+			http.Error(w, "All backends unavailable", http.StatusServiceUnavailable)
+			log.Printf("[PROXY] %s %s from %s -> status=503 no healthy backend (%s)",
+				r.Method, r.URL.Path, ip, time.Since(start))
+			return
+		}
+
 		if r.Body != nil {
 			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 		}
 
 		stats.allowed.Add(1)
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		proxy.ServeHTTP(rec, r)
+		targetNode.proxy.ServeHTTP(rec, r)
 
 		duration := time.Since(start)
-		log.Printf("[PROXY] %s %s from %s -> status=%d (%s)",
-			r.Method, r.URL.Path, ip, rec.status, duration)
+		log.Printf("[PROXY] %s %s from %s -> backend=%s status=%d (%s)",
+			r.Method, r.URL.Path, ip, targetNode.rawURL, rec.status, duration)
 	})
 
 	srv := &http.Server{
@@ -299,12 +430,9 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	go func() {
-		log.Printf("SentinelProxy running on http://localhost%s -> forwarding to %s (rpm=%d, burst=%d, max_body=%dB, blocked_ips=%d)",
-			listenAddr, backendURL, rpm, burst, maxBodyBytes, len(blocklist.blocked))
+		log.Printf("SentinelProxy running on http://localhost%s -> backends=%s (rpm=%d, burst=%d, max_body=%dB, blocked_ips=%d)",
+			listenAddr, backendList, rpm, burst, maxBodyBytes, len(blocklist.blocked))
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("Proxy server failed: %v", err)
 		}
