@@ -638,3 +638,55 @@ func TestHandlerRedisBlockedIPAndRateLimit(t *testing.T) {
 		t.Fatalf("expected 429 on second request with Redis rpm=1, got %d", limitedRec.Code)
 	}
 }
+func TestHandlerMLAnomalyThreshold(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+
+	// 1. Score below threshold (0.45 < 0.70, is_anomaly=false) -> allowed (200)
+	lowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"anomaly_score":0.45,"is_anomaly":false}`))
+	}))
+	defer lowSrv.Close()
+
+	statsLow := &statsTracker{}
+	poolLow, err := newBackendPool(backend.URL, statsLow)
+	if err != nil {
+		t.Fatalf("failed to create backend pool: %v", err)
+	}
+	mlLow := newMLScorer(lowSrv.URL, 200*time.Millisecond, "enforce", 0.70)
+	hLow := buildProxyHandler(poolLow, newRateLimiter(600, 100), statsLow, newIPBlocklist(""), nil, mlLow, 600, 1024)
+
+	reqLow := httptest.NewRequest(http.MethodGet, "/health", nil)
+	reqLow.RemoteAddr = "127.0.0.1:50100"
+	recLow := httptest.NewRecorder()
+	hLow.ServeHTTP(recLow, reqLow)
+	if recLow.Code != http.StatusOK {
+		t.Fatalf("expected 200 when anomaly_score (0.45) is below threshold (0.70), got %d", recLow.Code)
+	}
+
+	// 2. Score at threshold (0.70 >= 0.70, is_anomaly=false) -> blocked (403)
+	atThresholdSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"anomaly_score":0.70,"is_anomaly":false}`))
+	}))
+	defer atThresholdSrv.Close()
+
+	statsHigh := &statsTracker{}
+	poolHigh, err := newBackendPool(backend.URL, statsHigh)
+	if err != nil {
+		t.Fatalf("failed to create backend pool: %v", err)
+	}
+	mlHigh := newMLScorer(atThresholdSrv.URL, 200*time.Millisecond, "enforce", 0.70)
+	hHigh := buildProxyHandler(poolHigh, newRateLimiter(600, 100), statsHigh, newIPBlocklist(""), nil, mlHigh, 600, 1024)
+
+	reqHigh := httptest.NewRequest(http.MethodGet, "/health", nil)
+	reqHigh.RemoteAddr = "127.0.0.1:50101"
+	recHigh := httptest.NewRecorder()
+	hHigh.ServeHTTP(recHigh, reqHigh)
+	if recHigh.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when anomaly_score (0.70) meets threshold (0.70), got %d", recHigh.Code)
+	}
+}
