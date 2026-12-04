@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -102,14 +104,35 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
+func getEnv(key, fallback string) string {
+	if val, ok := os.LookupEnv(key); ok && val != "" {
+		return val
+	}
+	return fallback
+}
+
+func getEnvInt(key string, fallback int) int {
+	if val, ok := os.LookupEnv(key); ok && val != "" {
+		if parsed, err := strconv.Atoi(val); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return fallback
+}
+
 func main() {
-	targetURL, err := url.Parse("http://localhost:8081")
+	listenAddr := getEnv("LISTEN_ADDR", ":8080")
+	backendURL := getEnv("BACKEND_URL", "http://localhost:8081")
+	rpm := getEnvInt("RATE_LIMIT_RPM", 10)
+	burst := getEnvInt("RATE_LIMIT_BURST", 5)
+
+	targetURL, err := url.Parse(backendURL)
 	if err != nil {
-		log.Fatalf("Invalid backend target URL: %v", err)
+		log.Fatalf("Invalid backend target URL %q: %v", backendURL, err)
 	}
 
 	proxy := httputil.NewSingleHostReverseProxy(targetURL)
-	limiter := newRateLimiter(10, 5)
+	limiter := newRateLimiter(rpm, burst)
 
 	originalDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
@@ -156,8 +179,9 @@ func main() {
 			r.Method, r.URL.Path, ip, rec.status, duration)
 	})
 
-	log.Println("SentinelProxy running on http://localhost:8080 -> forwarding to http://localhost:8081")
-	if err := http.ListenAndServe(":8080", handler); err != nil {
+	log.Printf("SentinelProxy running on http://localhost%s -> forwarding to %s (rpm=%d, burst=%d)",
+		listenAddr, backendURL, rpm, burst)
+	if err := http.ListenAndServe(listenAddr, handler); err != nil {
 		log.Fatalf("Proxy server failed: %v", err)
 	}
 }
