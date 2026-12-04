@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -103,6 +104,26 @@ func (s *statsTracker) snapshot() trafficStats {
 	}
 }
 
+type ipBlocklist struct {
+	blocked map[string]struct{}
+}
+
+func newIPBlocklist(raw string) *ipBlocklist {
+	set := make(map[string]struct{})
+	for _, part := range strings.Split(raw, ",") {
+		ip := strings.TrimSpace(part)
+		if ip != "" {
+			set[ip] = struct{}{}
+		}
+	}
+	return &ipBlocklist{blocked: set}
+}
+
+func (b *ipBlocklist) isBlocked(ip string) bool {
+	_, exists := b.blocked[ip]
+	return exists
+}
+
 func isAllowedMethod(method string) bool {
 	switch method {
 	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions:
@@ -173,6 +194,7 @@ func main() {
 	rpm := getEnvInt("RATE_LIMIT_RPM", 10)
 	burst := getEnvInt("RATE_LIMIT_BURST", 5)
 	maxBodyBytes := getEnvInt64("MAX_BODY_BYTES", 1048576)
+	blocklist := newIPBlocklist(getEnv("BLOCKED_IPS", ""))
 
 	targetURL, err := url.Parse(backendURL)
 	if err != nil {
@@ -220,6 +242,14 @@ func main() {
 
 		stats.total.Add(1)
 
+		if blocklist.isBlocked(ip) {
+			stats.b403.Add(1)
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			log.Printf("[PROXY] %s %s from %s -> status=403 blocked IP (%s)",
+				r.Method, r.URL.Path, ip, time.Since(start))
+			return
+		}
+
 		if !isAllowedMethod(r.Method) {
 			stats.m405.Add(1)
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -257,8 +287,8 @@ func main() {
 			r.Method, r.URL.Path, ip, rec.status, duration)
 	})
 
-	log.Printf("SentinelProxy running on http://localhost%s -> forwarding to %s (rpm=%d, burst=%d, max_body=%dB)",
-		listenAddr, backendURL, rpm, burst, maxBodyBytes)
+	log.Printf("SentinelProxy running on http://localhost%s -> forwarding to %s (rpm=%d, burst=%d, max_body=%dB, blocked_ips=%d)",
+		listenAddr, backendURL, rpm, burst, maxBodyBytes, len(blocklist.blocked))
 	if err := http.ListenAndServe(listenAddr, handler); err != nil {
 		log.Fatalf("Proxy server failed: %v", err)
 	}
