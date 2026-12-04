@@ -25,3 +25,33 @@ From `proxy/`:
 cd proxy
 go build -o ../bin/sentinel ./cmd/sentinel
 ../bin/sentinel
+```
+
+---
+
+## Redis & ML Anomaly Scoring
+
+`SentinelProxy` supports optional Redis-backed dynamic IP blocking (`sentinel:blocked_ip:<ip>`) and distributed rate limiting (`sentinel:rate:<ip>`), plus optional ML request anomaly scoring in `monitor` (shadow/log) or `enforce` (block with `403`) mode. Both integrations fail open if Redis or the ML service is unreachable or exceeds its timeout.
+
+### Environment Variables
+
+- `REDIS_URL` — Redis connection URL (e.g., `redis://127.0.0.1:6379/0`); empty disables Redis.
+- `ML_SERVICE_URL` — Base URL for the `/score` endpoint (e.g., `http://127.0.0.1:8002`); empty disables ML scoring.
+- `ML_SERVICE_TIMEOUT_MS` — Request timeout in milliseconds for `/score` (default: `150`).
+- `ML_MODE` — `monitor` (log anomalies and allow traffic) or `enforce` (block anomalies with `403`, default: `monitor`).
+- `ML_ANOMALY_THRESHOLD` — Score threshold at or above which a request is treated as anomalous (default: `0.8`).
+
+### Running the Mock ML Scorer
+
+```bash
+python3 ml/mock_scorer.py
+```
+
+### `/_sentinel/stats` Counters
+
+In addition to request, status, and healthy backend metrics, `GET /_sentinel/stats` includes:
+
+- `ml_anomalies_monitored`
+- `ml_anomalies_blocked`
+- `ml_errors`
+- `redis_fallbacks`
