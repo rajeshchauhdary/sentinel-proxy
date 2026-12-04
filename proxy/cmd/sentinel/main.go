@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"net/http"
@@ -79,6 +80,7 @@ type trafficStats struct {
 	Blocked403     uint64 `json:"blocked_403"`
 	Method405      uint64 `json:"method_rejected_405"`
 	RateLimited429 uint64 `json:"rate_limited_429"`
+	PayloadTooBig  uint64 `json:"payload_too_large_413"`
 }
 
 type statsTracker struct {
@@ -87,6 +89,7 @@ type statsTracker struct {
 	b403    atomic.Uint64
 	m405    atomic.Uint64
 	r429    atomic.Uint64
+	p413    atomic.Uint64
 }
 
 func (s *statsTracker) snapshot() trafficStats {
@@ -96,6 +99,7 @@ func (s *statsTracker) snapshot() trafficStats {
 		Blocked403:     s.b403.Load(),
 		Method405:      s.m405.Load(),
 		RateLimited429: s.r429.Load(),
+		PayloadTooBig:  s.p413.Load(),
 	}
 }
 
@@ -124,6 +128,12 @@ func isBlockedPath(path string) bool {
 	return false
 }
 
+func setSecurityHeaders(w http.ResponseWriter) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-Sentinel-Proxy", "active")
+}
+
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -148,11 +158,21 @@ func getEnvInt(key string, fallback int) int {
 	return fallback
 }
 
+func getEnvInt64(key string, fallback int64) int64 {
+	if val, ok := os.LookupEnv(key); ok && val != "" {
+		if parsed, err := strconv.ParseInt(val, 10, 64); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return fallback
+}
+
 func main() {
 	listenAddr := getEnv("LISTEN_ADDR", ":8080")
 	backendURL := getEnv("BACKEND_URL", "http://localhost:8081")
 	rpm := getEnvInt("RATE_LIMIT_RPM", 10)
 	burst := getEnvInt("RATE_LIMIT_BURST", 5)
+	maxBodyBytes := getEnvInt64("MAX_BODY_BYTES", 1048576)
 
 	targetURL, err := url.Parse(backendURL)
 	if err != nil {
@@ -175,9 +195,20 @@ func main() {
 		req.Header.Set("X-Real-IP", ip)
 	}
 
+	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, proxyErr error) {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(proxyErr, &maxBytesErr) {
+			stats.p413.Add(1)
+			http.Error(w, "Request entity too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "Bad gateway", http.StatusBadGateway)
+	}
+
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		ip := clientIP(r)
+		setSecurityHeaders(w)
 
 		if r.URL.Path == "/_sentinel/stats" && r.Method == http.MethodGet {
 			w.Header().Set("Content-Type", "application/json")
@@ -213,6 +244,10 @@ func main() {
 			return
 		}
 
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+		}
+
 		stats.allowed.Add(1)
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		proxy.ServeHTTP(rec, r)
@@ -222,8 +257,8 @@ func main() {
 			r.Method, r.URL.Path, ip, rec.status, duration)
 	})
 
-	log.Printf("SentinelProxy running on http://localhost%s -> forwarding to %s (rpm=%d, burst=%d)",
-		listenAddr, backendURL, rpm, burst)
+	log.Printf("SentinelProxy running on http://localhost%s -> forwarding to %s (rpm=%d, burst=%d, max_body=%dB)",
+		listenAddr, backendURL, rpm, burst, maxBodyBytes)
 	if err := http.ListenAndServe(listenAddr, handler); err != nil {
 		log.Fatalf("Proxy server failed: %v", err)
 	}
