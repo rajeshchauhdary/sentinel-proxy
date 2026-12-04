@@ -219,7 +219,7 @@ func newMLScorer(rawURL string, timeout time.Duration, mode string, threshold fl
 	}
 }
 
-func (m *mlScorer) evaluate(r *http.Request, ip string) (blocked bool, score float64) {
+func (m *mlScorer) evaluate(r *http.Request, ip string, stats *statsTracker) (blocked bool, score float64) {
 	if m == nil {
 		return false, 0
 	}
@@ -238,27 +238,32 @@ func (m *mlScorer) evaluate(r *http.Request, ip string) (blocked bool, score flo
 	}
 	rawBody, err := json.Marshal(payload)
 	if err != nil {
+		stats.mlErrors.Add(1)
 		return false, 0
 	}
 
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, endpoint, strings.NewReader(string(rawBody)))
 	if err != nil {
+		stats.mlErrors.Add(1)
 		return false, 0
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := m.client.Do(req)
 	if err != nil {
+		stats.mlErrors.Add(1)
 		return false, 0
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		stats.mlErrors.Add(1)
 		return false, 0
 	}
 
 	var out mlScoreResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		stats.mlErrors.Add(1)
 		return false, 0
 	}
 
@@ -268,32 +273,42 @@ func (m *mlScorer) evaluate(r *http.Request, ip string) (blocked bool, score flo
 	}
 
 	if m.mode == "enforce" {
+		stats.mlBlocked.Add(1)
 		return true, out.AnomalyScore
 	}
 
+	stats.mlMonitored.Add(1)
 	log.Printf("[ML] monitor anomaly detected for %s %s from %s (score=%.3f)", r.Method, r.URL.Path, ip, out.AnomalyScore)
 	return false, out.AnomalyScore
 }
 
 type trafficStats struct {
-	TotalRequests   uint64   `json:"total_requests"`
-	Allowed         uint64   `json:"allowed"`
-	Blocked403      uint64   `json:"blocked_403"`
-	Method405       uint64   `json:"method_rejected_405"`
-	RateLimited429  uint64   `json:"rate_limited_429"`
-	PayloadTooBig   uint64   `json:"payload_too_large_413"`
-	BackendDown503  uint64   `json:"backend_unavailable_503"`
-	HealthyBackends []string `json:"healthy_backends"`
+	TotalRequests      uint64   `json:"total_requests"`
+	Allowed            uint64   `json:"allowed"`
+	Blocked403         uint64   `json:"blocked_403"`
+	Method405          uint64   `json:"method_rejected_405"`
+	RateLimited429     uint64   `json:"rate_limited_429"`
+	PayloadTooBig      uint64   `json:"payload_too_large_413"`
+	BackendDown503     uint64   `json:"backend_unavailable_503"`
+	MLAnomaliesMonitor uint64   `json:"ml_anomalies_monitored"`
+	MLAnomaliesBlocked uint64   `json:"ml_anomalies_blocked"`
+	MLErrors           uint64   `json:"ml_errors"`
+	RedisFallbacks     uint64   `json:"redis_fallbacks"`
+	HealthyBackends    []string `json:"healthy_backends"`
 }
 
 type statsTracker struct {
-	total   atomic.Uint64
-	allowed atomic.Uint64
-	b403    atomic.Uint64
-	m405    atomic.Uint64
-	r429    atomic.Uint64
-	p413    atomic.Uint64
-	u503    atomic.Uint64
+	total       atomic.Uint64
+	allowed     atomic.Uint64
+	b403        atomic.Uint64
+	m405        atomic.Uint64
+	r429        atomic.Uint64
+	p413        atomic.Uint64
+	u503        atomic.Uint64
+	mlMonitored atomic.Uint64
+	mlBlocked   atomic.Uint64
+	mlErrors    atomic.Uint64
+	redisFB     atomic.Uint64
 }
 
 type backendNode struct {
@@ -431,14 +446,18 @@ func (p *backendPool) startHealthChecks(ctx context.Context, interval time.Durat
 
 func (s *statsTracker) snapshot(pool *backendPool) trafficStats {
 	return trafficStats{
-		TotalRequests:   s.total.Load(),
-		Allowed:         s.allowed.Load(),
-		Blocked403:      s.b403.Load(),
-		Method405:       s.m405.Load(),
-		RateLimited429:  s.r429.Load(),
-		PayloadTooBig:   s.p413.Load(),
-		BackendDown503:  s.u503.Load(),
-		HealthyBackends: pool.healthyURLs(),
+		TotalRequests:      s.total.Load(),
+		Allowed:            s.allowed.Load(),
+		Blocked403:         s.b403.Load(),
+		Method405:          s.m405.Load(),
+		RateLimited429:     s.r429.Load(),
+		PayloadTooBig:      s.p413.Load(),
+		BackendDown503:     s.u503.Load(),
+		MLAnomaliesMonitor: s.mlMonitored.Load(),
+		MLAnomaliesBlocked: s.mlBlocked.Load(),
+		MLErrors:           s.mlErrors.Load(),
+		RedisFallbacks:     s.redisFB.Load(),
+		HealthyBackends:    pool.healthyURLs(),
 	}
 }
 
@@ -629,6 +648,9 @@ func buildProxyHandler(
 
 		allowedByRedis, redisUsed := redis.allowRate(ip, rpm)
 		if !redisUsed {
+			if redis != nil {
+				stats.redisFB.Add(1)
+			}
 			allowedByRedis = limiter.allow(ip)
 		}
 		if !allowedByRedis {
@@ -639,7 +661,7 @@ func buildProxyHandler(
 			return
 		}
 
-		if mlBlocked, score := ml.evaluate(r, ip); mlBlocked {
+		if mlBlocked, score := ml.evaluate(r, ip, stats); mlBlocked {
 			stats.b403.Add(1)
 			writeJSONError(w, http.StatusForbidden, "anomaly_detected", "Request flagged as anomalous by ML scoring")
 			log.Printf("[PROXY] %s %s from %s -> status=403 ml_score=%.3f (%s)",
