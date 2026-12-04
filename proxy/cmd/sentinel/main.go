@@ -88,6 +88,99 @@ func (rl *rateLimiter) allow(ip string) bool {
 	return true
 }
 
+type redisClient struct {
+	addr    string
+	db      string
+	timeout time.Duration
+}
+
+func newRedisClient(rawURL string, timeout time.Duration) *redisClient {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return nil
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		log.Printf("[REDIS] invalid REDIS_URL %q (%v); running without Redis", rawURL, err)
+		return nil
+	}
+	host := parsed.Host
+	if host == "" {
+		host = strings.TrimPrefix(trimmed, "redis://")
+	}
+	if _, _, splitErr := net.SplitHostPort(host); splitErr != nil {
+		host = net.JoinHostPort(host, "6379")
+	}
+	db := strings.TrimPrefix(parsed.Path, "/")
+	if db == "" {
+		db = "0"
+	}
+	return &redisClient{
+		addr:    host,
+		db:      db,
+		timeout: timeout,
+	}
+}
+
+func (rc *redisClient) doCommand(args ...string) (string, error) {
+	conn, err := net.DialTimeout("tcp", rc.addr, rc.timeout)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(rc.timeout))
+
+	var sb strings.Builder
+	sb.WriteString("*" + strconv.Itoa(len(args)) + "\r\n")
+	for _, arg := range args {
+		sb.WriteString("$" + strconv.Itoa(len(arg)) + "\r\n" + arg + "\r\n")
+	}
+	if _, err := conn.Write([]byte(sb.String())); err != nil {
+		return "", err
+	}
+
+	buf := make([]byte, 4096)
+	n, err := conn.Read(buf)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(buf[:n])), nil
+}
+
+func (rc *redisClient) isIPBlocked(ip string) bool {
+	if rc == nil {
+		return false
+	}
+	resp, err := rc.doCommand("EXISTS", "sentinel:blocked_ip:"+ip)
+	if err != nil {
+		return false
+	}
+	return strings.HasPrefix(resp, ":1")
+}
+
+func (rc *redisClient) allowRate(ip string, rpm int) (bool, bool) {
+	if rc == nil || rpm <= 0 {
+		return false, false
+	}
+	key := "sentinel:rate:" + ip
+	resp, err := rc.doCommand("INCR", key)
+	if err != nil {
+		return false, false
+	}
+	if !strings.HasPrefix(resp, ":") {
+		return false, false
+	}
+	countStr := strings.TrimPrefix(strings.Split(resp, "\r\n")[0], ":")
+	count, err := strconv.Atoi(countStr)
+	if err != nil {
+		return false, false
+	}
+	if count == 1 {
+		_, _ = rc.doCommand("EXPIRE", key, "60")
+	}
+	return count <= rpm, true
+}
+
 type trafficStats struct {
 	TotalRequests   uint64   `json:"total_requests"`
 	Allowed         uint64   `json:"allowed"`
@@ -396,6 +489,8 @@ func buildProxyHandler(
 	limiter *rateLimiter,
 	stats *statsTracker,
 	blocklist *ipBlocklist,
+	redis *redisClient,
+	rpm int,
 	maxBodyBytes int64,
 ) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -413,7 +508,7 @@ func buildProxyHandler(
 
 		stats.total.Add(1)
 
-		if blocklist.isBlocked(ip) {
+		if blocklist.isBlocked(ip) || redis.isIPBlocked(ip) {
 			stats.b403.Add(1)
 			writeJSONError(w, http.StatusForbidden, "ip_blocked", "Client IP is blocked")
 			log.Printf("[PROXY] %s %s from %s -> status=403 blocked IP (%s)",
@@ -437,7 +532,11 @@ func buildProxyHandler(
 			return
 		}
 
-		if !limiter.allow(ip) {
+		allowedByRedis, redisUsed := redis.allowRate(ip, rpm)
+		if !redisUsed {
+			allowedByRedis = limiter.allow(ip)
+		}
+		if !allowedByRedis {
 			stats.r429.Add(1)
 			writeJSONError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Rate limit exceeded")
 			log.Printf("[PROXY] %s %s from %s -> status=429 (%s)",
@@ -477,6 +576,7 @@ func main() {
 	maxBodyBytes := getEnvInt64("MAX_BODY_BYTES", 1048576)
 	healthIntervalSec := getEnvInt("HEALTH_CHECK_INTERVAL_SEC", 5)
 	blocklist := newIPBlocklist(getEnv("BLOCKED_IPS", ""))
+	redis := newRedisClient(getEnv("REDIS_URL", ""), 150*time.Millisecond)
 
 	stats := &statsTracker{}
 	pool, err := newBackendPool(backendList, stats)
@@ -490,7 +590,7 @@ func main() {
 	pool.startHealthChecks(ctx, time.Duration(healthIntervalSec)*time.Second)
 
 	limiter := newRateLimiter(rpm, burst)
-	handler := buildProxyHandler(pool, limiter, stats, blocklist, maxBodyBytes)
+	handler := buildProxyHandler(pool, limiter, stats, blocklist, redis, rpm, maxBodyBytes)
 
 	srv := &http.Server{
 		Addr:              listenAddr,

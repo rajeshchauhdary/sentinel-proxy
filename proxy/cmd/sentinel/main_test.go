@@ -132,7 +132,7 @@ func TestHandlerEndToEndRoutingAndStats(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create backend pool: %v", err)
 	}
-	handler := buildProxyHandler(pool, newRateLimiter(60, 10), stats, newIPBlocklist(""), 1024)
+	handler := buildProxyHandler(pool, newRateLimiter(60, 10), stats, newIPBlocklist(""), nil, 60, 1024)
 
 	// 1. Allowed request -> 200 + security headers
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
@@ -184,7 +184,7 @@ func TestHandlerRateLimitBodyLimitAndAllBackendsDown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create backend pool: %v", err)
 	}
-	handler := buildProxyHandler(pool, newRateLimiter(60, 1), stats, newIPBlocklist(""), 8)
+	handler := buildProxyHandler(pool, newRateLimiter(60, 1), stats, newIPBlocklist(""), nil, 60, 8)
 
 	// First request allowed (consumes burst token 1)
 	r1 := httptest.NewRequest(http.MethodGet, "/health", nil)
@@ -235,7 +235,7 @@ func TestHandler403BlockedCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create backend pool: %v", err)
 	}
-	handler := buildProxyHandler(pool, newRateLimiter(600, 100), stats, newIPBlocklist("203.0.113.50"), 1024)
+	handler := buildProxyHandler(pool, newRateLimiter(600, 100), stats, newIPBlocklist("203.0.113.50"), nil, 600, 1024)
 
 	cases := []struct {
 		name       string
@@ -295,5 +295,29 @@ func TestHandler403BlockedCases(t *testing.T) {
 
 	if got := stats.b403.Load(); got != uint64(len(cases)) {
 		t.Fatalf("expected blocked_403 counter to be %d, got %d", len(cases), got)
+	}
+}
+
+func TestHandlerRedisUnreachableFailsOpen(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+
+	stats := &statsTracker{}
+	pool, err := newBackendPool(backend.URL, stats)
+	if err != nil {
+		t.Fatalf("failed to create backend pool: %v", err)
+	}
+	rc := newRedisClient("redis://127.0.0.1:59999/0", 50*time.Millisecond)
+	handler := buildProxyHandler(pool, newRateLimiter(60, 5), stats, newIPBlocklist(""), rc, 60, 1024)
+
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	req.RemoteAddr = "127.0.0.1:50050"
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when Redis is unreachable (fail-open), got %d", rec.Code)
 	}
 }
