@@ -690,3 +690,54 @@ func TestHandlerMLAnomalyThreshold(t *testing.T) {
 		t.Fatalf("expected 403 when anomaly_score (0.70) meets threshold (0.70), got %d", recHigh.Code)
 	}
 }
+func TestStatsEndpointJSONShapeAndInitialZeros(t *testing.T) {
+	stats := &statsTracker{}
+	pool, err := newBackendPool("http://127.0.0.1:18081,http://127.0.0.1:18082", stats)
+	if err != nil {
+		t.Fatalf("failed to create backend pool: %v", err)
+	}
+	handler := buildProxyHandler(pool, newRateLimiter(60, 10), stats, newIPBlocklist(""), nil, nil, 60, 1024)
+
+	req := httptest.NewRequest(http.MethodGet, "/_sentinel/stats", nil)
+	req.RemoteAddr = "127.0.0.1:50200"
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /_sentinel/stats, got %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("expected application/json content type, got %q", ct)
+	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("failed to unmarshal stats JSON: %v", err)
+	}
+
+	zeroCounterKeys := []string{
+		"total_requests",
+		"allowed",
+		"blocked_403",
+		"rate_limited_429",
+		"ml_anomalies_monitored",
+		"ml_anomalies_blocked",
+		"ml_errors",
+		"redis_fallbacks",
+	}
+
+	for _, key := range zeroCounterKeys {
+		val, ok := raw[key]
+		if !ok {
+			t.Errorf("missing expected key %q in /_sentinel/stats JSON", key)
+			continue
+		}
+		if val != float64(0) {
+			t.Errorf("expected %s=0 initially, got %v", key, val)
+		}
+	}
+
+	if _, ok := raw["healthy_backends"]; !ok {
+		t.Errorf("missing expected key \"healthy_backends\" in /_sentinel/stats JSON")
+	}
+}
