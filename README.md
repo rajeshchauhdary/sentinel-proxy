@@ -8,6 +8,6 @@ SentinelProxy is an educational and production-inspired Layer-7 application secu
 
 ## Current Status: Phase 1 (Foundation & Core Proxy)
 * [x] Repository architecture & scaffolding initialized
-* [ ] Upstream demo backend service
-* [ ] Core Go reverse proxy implementation
-* [ ] Basic reverse proxying & header forwarding
+* [x] Upstream demo backend service
+* [x] Core Go reverse proxy implementation
+* [x] Basic reverse proxying & header forwarding
