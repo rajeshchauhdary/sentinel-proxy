@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"log"
 	"net"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -69,6 +71,32 @@ func (rl *rateLimiter) allow(ip string) bool {
 
 	b.tokens -= 1.0
 	return true
+}
+
+type trafficStats struct {
+	TotalRequests  uint64 `json:"total_requests"`
+	Allowed        uint64 `json:"allowed"`
+	Blocked403     uint64 `json:"blocked_403"`
+	Method405      uint64 `json:"method_rejected_405"`
+	RateLimited429 uint64 `json:"rate_limited_429"`
+}
+
+type statsTracker struct {
+	total   atomic.Uint64
+	allowed atomic.Uint64
+	b403    atomic.Uint64
+	m405    atomic.Uint64
+	r429    atomic.Uint64
+}
+
+func (s *statsTracker) snapshot() trafficStats {
+	return trafficStats{
+		TotalRequests:  s.total.Load(),
+		Allowed:        s.allowed.Load(),
+		Blocked403:     s.b403.Load(),
+		Method405:      s.m405.Load(),
+		RateLimited429: s.r429.Load(),
+	}
 }
 
 func isAllowedMethod(method string) bool {
@@ -133,6 +161,7 @@ func main() {
 
 	proxy := httputil.NewSingleHostReverseProxy(targetURL)
 	limiter := newRateLimiter(rpm, burst)
+	stats := &statsTracker{}
 
 	originalDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
@@ -150,7 +179,18 @@ func main() {
 		start := time.Now()
 		ip := clientIP(r)
 
+		if r.URL.Path == "/_sentinel/stats" && r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(stats.snapshot())
+			log.Printf("[PROXY] %s %s from %s -> status=200 (%s)",
+				r.Method, r.URL.Path, ip, time.Since(start))
+			return
+		}
+
+		stats.total.Add(1)
+
 		if !isAllowedMethod(r.Method) {
+			stats.m405.Add(1)
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			log.Printf("[PROXY] %s %s from %s -> status=405 (%s)",
 				r.Method, r.URL.Path, ip, time.Since(start))
@@ -158,6 +198,7 @@ func main() {
 		}
 
 		if isBlockedPath(r.URL.Path) {
+			stats.b403.Add(1)
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			log.Printf("[PROXY] %s %s from %s -> status=403 (%s)",
 				r.Method, r.URL.Path, ip, time.Since(start))
@@ -165,12 +206,14 @@ func main() {
 		}
 
 		if !limiter.allow(ip) {
+			stats.r429.Add(1)
 			http.Error(w, "Rate limit exceeded", http.StatusTooManyRequests)
 			log.Printf("[PROXY] %s %s from %s -> status=429 (%s)",
 				r.Method, r.URL.Path, ip, time.Since(start))
 			return
 		}
 
+		stats.allowed.Add(1)
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		proxy.ServeHTTP(rec, r)
 
