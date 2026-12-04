@@ -69,6 +69,31 @@ func (rl *rateLimiter) allow(ip string) bool {
 	return true
 }
 
+func isAllowedMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions:
+		return true
+	default:
+		return false
+	}
+}
+
+func isBlockedPath(path string) bool {
+	blockedPrefixes := []string{
+		"/admin",
+		"/.env",
+		"/.git",
+		"/wp-admin",
+		"/wp-login.php",
+	}
+	for _, prefix := range blockedPrefixes {
+		if path == prefix || (len(path) > len(prefix) && path[:len(prefix)] == prefix && (path[len(prefix)] == '/' || prefix == "/.env")) {
+			return true
+		}
+	}
+	return false
+}
+
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -101,6 +126,20 @@ func main() {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		ip := clientIP(r)
+
+		if !isAllowedMethod(r.Method) {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			log.Printf("[PROXY] %s %s from %s -> status=405 (%s)",
+				r.Method, r.URL.Path, ip, time.Since(start))
+			return
+		}
+
+		if isBlockedPath(r.URL.Path) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			log.Printf("[PROXY] %s %s from %s -> status=403 (%s)",
+				r.Method, r.URL.Path, ip, time.Since(start))
+			return
+		}
 
 		if !limiter.allow(ip) {
 			http.Error(w, "Rate limit exceeded", http.StatusTooManyRequests)
