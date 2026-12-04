@@ -181,6 +181,100 @@ func (rc *redisClient) allowRate(ip string, rpm int) (bool, bool) {
 	return count <= rpm, true
 }
 
+type mlScorer struct {
+	baseURL   string
+	mode      string
+	threshold float64
+	client    *http.Client
+}
+
+type mlScoreResponse struct {
+	AnomalyScore float64 `json:"anomaly_score"`
+	IsAnomaly    bool    `json:"is_anomaly"`
+}
+
+func getEnvFloat(key string, fallback float64) float64 {
+	if val, ok := os.LookupEnv(key); ok && val != "" {
+		if parsed, err := strconv.ParseFloat(val, 64); err == nil && parsed >= 0 {
+			return parsed
+		}
+	}
+	return fallback
+}
+
+func newMLScorer(rawURL string, timeout time.Duration, mode string, threshold float64) *mlScorer {
+	trimmed := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	if trimmed == "" {
+		return nil
+	}
+	normalizedMode := strings.ToLower(strings.TrimSpace(mode))
+	if normalizedMode != "enforce" {
+		normalizedMode = "monitor"
+	}
+	return &mlScorer{
+		baseURL:   trimmed,
+		mode:      normalizedMode,
+		threshold: threshold,
+		client:    &http.Client{Timeout: timeout},
+	}
+}
+
+func (m *mlScorer) evaluate(r *http.Request, ip string) (blocked bool, score float64) {
+	if m == nil {
+		return false, 0
+	}
+
+	endpoint := m.baseURL
+	if !strings.HasSuffix(endpoint, "/score") {
+		endpoint += "/score"
+	}
+
+	payload := map[string]any{
+		"ip":         ip,
+		"method":     r.Method,
+		"path":       r.URL.Path,
+		"query_len":  len(r.URL.RawQuery),
+		"user_agent": r.Header.Get("User-Agent"),
+	}
+	rawBody, err := json.Marshal(payload)
+	if err != nil {
+		return false, 0
+	}
+
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, endpoint, strings.NewReader(string(rawBody)))
+	if err != nil {
+		return false, 0
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return false, 0
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return false, 0
+	}
+
+	var out mlScoreResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return false, 0
+	}
+
+	isAnomalous := out.IsAnomaly || out.AnomalyScore >= m.threshold
+	if !isAnomalous {
+		return false, out.AnomalyScore
+	}
+
+	if m.mode == "enforce" {
+		return true, out.AnomalyScore
+	}
+
+	log.Printf("[ML] monitor anomaly detected for %s %s from %s (score=%.3f)", r.Method, r.URL.Path, ip, out.AnomalyScore)
+	return false, out.AnomalyScore
+}
+
 type trafficStats struct {
 	TotalRequests   uint64   `json:"total_requests"`
 	Allowed         uint64   `json:"allowed"`
@@ -490,6 +584,7 @@ func buildProxyHandler(
 	stats *statsTracker,
 	blocklist *ipBlocklist,
 	redis *redisClient,
+	ml *mlScorer,
 	rpm int,
 	maxBodyBytes int64,
 ) http.Handler {
@@ -544,6 +639,14 @@ func buildProxyHandler(
 			return
 		}
 
+		if mlBlocked, score := ml.evaluate(r, ip); mlBlocked {
+			stats.b403.Add(1)
+			writeJSONError(w, http.StatusForbidden, "anomaly_detected", "Request flagged as anomalous by ML scoring")
+			log.Printf("[PROXY] %s %s from %s -> status=403 ml_score=%.3f (%s)",
+				r.Method, r.URL.Path, ip, score, time.Since(start))
+			return
+		}
+
 		targetNode := pool.nextHealthy()
 		if targetNode == nil {
 			stats.u503.Add(1)
@@ -577,6 +680,10 @@ func main() {
 	healthIntervalSec := getEnvInt("HEALTH_CHECK_INTERVAL_SEC", 5)
 	blocklist := newIPBlocklist(getEnv("BLOCKED_IPS", ""))
 	redis := newRedisClient(getEnv("REDIS_URL", ""), 150*time.Millisecond)
+	mlTimeoutMs := getEnvInt("ML_SERVICE_TIMEOUT_MS", 150)
+	mlMode := getEnv("ML_MODE", "monitor")
+	mlThreshold := getEnvFloat("ML_ANOMALY_THRESHOLD", 0.8)
+	ml := newMLScorer(getEnv("ML_SERVICE_URL", ""), time.Duration(mlTimeoutMs)*time.Millisecond, mlMode, mlThreshold)
 
 	stats := &statsTracker{}
 	pool, err := newBackendPool(backendList, stats)
@@ -590,7 +697,7 @@ func main() {
 	pool.startHealthChecks(ctx, time.Duration(healthIntervalSec)*time.Second)
 
 	limiter := newRateLimiter(rpm, burst)
-	handler := buildProxyHandler(pool, limiter, stats, blocklist, redis, rpm, maxBodyBytes)
+	handler := buildProxyHandler(pool, limiter, stats, blocklist, redis, ml, rpm, maxBodyBytes)
 
 	srv := &http.Server{
 		Addr:              listenAddr,

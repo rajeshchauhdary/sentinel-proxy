@@ -132,7 +132,7 @@ func TestHandlerEndToEndRoutingAndStats(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create backend pool: %v", err)
 	}
-	handler := buildProxyHandler(pool, newRateLimiter(60, 10), stats, newIPBlocklist(""), nil, 60, 1024)
+	handler := buildProxyHandler(pool, newRateLimiter(60, 10), stats, newIPBlocklist(""), nil, nil, 60, 1024)
 
 	// 1. Allowed request -> 200 + security headers
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
@@ -184,7 +184,7 @@ func TestHandlerRateLimitBodyLimitAndAllBackendsDown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create backend pool: %v", err)
 	}
-	handler := buildProxyHandler(pool, newRateLimiter(60, 1), stats, newIPBlocklist(""), nil, 60, 8)
+	handler := buildProxyHandler(pool, newRateLimiter(60, 1), stats, newIPBlocklist(""), nil, nil, 60, 8)
 
 	// First request allowed (consumes burst token 1)
 	r1 := httptest.NewRequest(http.MethodGet, "/health", nil)
@@ -235,7 +235,7 @@ func TestHandler403BlockedCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create backend pool: %v", err)
 	}
-	handler := buildProxyHandler(pool, newRateLimiter(600, 100), stats, newIPBlocklist("203.0.113.50"), nil, 600, 1024)
+	handler := buildProxyHandler(pool, newRateLimiter(600, 100), stats, newIPBlocklist("203.0.113.50"), nil, nil, 600, 1024)
 
 	cases := []struct {
 		name       string
@@ -310,7 +310,7 @@ func TestHandlerRedisUnreachableFailsOpen(t *testing.T) {
 		t.Fatalf("failed to create backend pool: %v", err)
 	}
 	rc := newRedisClient("redis://127.0.0.1:59999/0", 50*time.Millisecond)
-	handler := buildProxyHandler(pool, newRateLimiter(60, 5), stats, newIPBlocklist(""), rc, 60, 1024)
+	handler := buildProxyHandler(pool, newRateLimiter(60, 5), stats, newIPBlocklist(""), rc, nil, 60, 1024)
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	req.RemoteAddr = "127.0.0.1:50050"
@@ -319,5 +319,50 @@ func TestHandlerRedisUnreachableFailsOpen(t *testing.T) {
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 when Redis is unreachable (fail-open), got %d", rec.Code)
+	}
+}
+
+func TestHandlerMLAnomalyScoringMonitorAndEnforce(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+
+	mlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"anomaly_score":0.95,"is_anomaly":true}`))
+	}))
+	defer mlSrv.Close()
+
+	statsMon := &statsTracker{}
+	poolMon, err := newBackendPool(backend.URL, statsMon)
+	if err != nil {
+		t.Fatalf("failed to create backend pool: %v", err)
+	}
+	mlMon := newMLScorer(mlSrv.URL, 200*time.Millisecond, "monitor", 0.8)
+	hMon := buildProxyHandler(poolMon, newRateLimiter(600, 100), statsMon, newIPBlocklist(""), nil, mlMon, 600, 1024)
+
+	req1 := httptest.NewRequest(http.MethodGet, "/health", nil)
+	req1.RemoteAddr = "127.0.0.1:50060"
+	rec1 := httptest.NewRecorder()
+	hMon.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("expected 200 in monitor mode, got %d", rec1.Code)
+	}
+
+	statsEnf := &statsTracker{}
+	poolEnf, err := newBackendPool(backend.URL, statsEnf)
+	if err != nil {
+		t.Fatalf("failed to create backend pool: %v", err)
+	}
+	mlEnf := newMLScorer(mlSrv.URL, 200*time.Millisecond, "enforce", 0.8)
+	hEnf := buildProxyHandler(poolEnf, newRateLimiter(600, 100), statsEnf, newIPBlocklist(""), nil, mlEnf, 600, 1024)
+
+	req2 := httptest.NewRequest(http.MethodGet, "/health", nil)
+	req2.RemoteAddr = "127.0.0.1:50061"
+	rec2 := httptest.NewRecorder()
+	hEnf.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 in enforce mode, got %d", rec2.Code)
 	}
 }
