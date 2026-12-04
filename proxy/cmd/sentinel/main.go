@@ -302,6 +302,7 @@ func isBlockedPath(path string) bool {
 
 func hasThreatPattern(r *http.Request) bool {
 	combined := strings.ToLower(r.RequestURI + " " + r.URL.EscapedPath() + "?" + r.URL.RawQuery)
+	combined = strings.ReplaceAll(combined, "+", " ")
 	suspiciousTokens := []string{
 		"../",
 		"..\\",
