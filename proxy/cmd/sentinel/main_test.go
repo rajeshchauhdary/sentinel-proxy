@@ -366,3 +366,51 @@ func TestHandlerMLAnomalyScoringMonitorAndEnforce(t *testing.T) {
 		t.Fatalf("expected 403 in enforce mode, got %d", rec2.Code)
 	}
 }
+
+func TestHandlerMLUnreachableOrTimeoutFailsOpen(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+
+	// 1. Unreachable ML service -> fail-open (200)
+	statsDown := &statsTracker{}
+	poolDown, err := newBackendPool(backend.URL, statsDown)
+	if err != nil {
+		t.Fatalf("failed to create backend pool: %v", err)
+	}
+	mlDown := newMLScorer("http://127.0.0.1:59998", 50*time.Millisecond, "enforce", 0.8)
+	hDown := buildProxyHandler(poolDown, newRateLimiter(600, 100), statsDown, newIPBlocklist(""), nil, mlDown, 600, 1024)
+
+	reqDown := httptest.NewRequest(http.MethodGet, "/health", nil)
+	reqDown.RemoteAddr = "127.0.0.1:50070"
+	recDown := httptest.NewRecorder()
+	hDown.ServeHTTP(recDown, reqDown)
+	if recDown.Code != http.StatusOK {
+		t.Fatalf("expected 200 when ML service is unreachable (fail-open), got %d", recDown.Code)
+	}
+
+	// 2. Slow ML service exceeding timeout -> fail-open (200)
+	slowML := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"anomaly_score":0.99,"is_anomaly":true}`))
+	}))
+	defer slowML.Close()
+
+	statsSlow := &statsTracker{}
+	poolSlow, err := newBackendPool(backend.URL, statsSlow)
+	if err != nil {
+		t.Fatalf("failed to create backend pool: %v", err)
+	}
+	mlSlow := newMLScorer(slowML.URL, 40*time.Millisecond, "enforce", 0.8)
+	hSlow := buildProxyHandler(poolSlow, newRateLimiter(600, 100), statsSlow, newIPBlocklist(""), nil, mlSlow, 600, 1024)
+
+	reqSlow := httptest.NewRequest(http.MethodGet, "/health", nil)
+	reqSlow.RemoteAddr = "127.0.0.1:50071"
+	recSlow := httptest.NewRecorder()
+	hSlow.ServeHTTP(recSlow, reqSlow)
+	if recSlow.Code != http.StatusOK {
+		t.Fatalf("expected 200 when ML service times out (fail-open), got %d", recSlow.Code)
+	}
+}
