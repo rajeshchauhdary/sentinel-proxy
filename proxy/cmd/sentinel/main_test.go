@@ -414,3 +414,73 @@ func TestHandlerMLUnreachableOrTimeoutFailsOpen(t *testing.T) {
 		t.Fatalf("expected 200 when ML service times out (fail-open), got %d", recSlow.Code)
 	}
 }
+
+func TestHandlerMLAndRedisStatsCounters(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+
+	mlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"anomaly_score":0.91,"is_anomaly":true}`))
+	}))
+	defer mlSrv.Close()
+
+	stats := &statsTracker{}
+	pool, err := newBackendPool(backend.URL, stats)
+	if err != nil {
+		t.Fatalf("failed to create backend pool: %v", err)
+	}
+	rc := newRedisClient("redis://127.0.0.1:59997/0", 30*time.Millisecond)
+
+	// 1. Monitor mode increments ml_anomalies_monitored and redis_fallbacks
+	mlMon := newMLScorer(mlSrv.URL, 200*time.Millisecond, "monitor", 0.8)
+	hMon := buildProxyHandler(pool, newRateLimiter(600, 100), stats, newIPBlocklist(""), rc, mlMon, 600, 1024)
+
+	r1 := httptest.NewRequest(http.MethodGet, "/health", nil)
+	r1.RemoteAddr = "127.0.0.1:50080"
+	w1 := httptest.NewRecorder()
+	hMon.ServeHTTP(w1, r1)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("expected 200 in monitor mode, got %d", w1.Code)
+	}
+
+	// 2. Enforce mode increments ml_anomalies_blocked
+	mlEnf := newMLScorer(mlSrv.URL, 200*time.Millisecond, "enforce", 0.8)
+	hEnf := buildProxyHandler(pool, newRateLimiter(600, 100), stats, newIPBlocklist(""), rc, mlEnf, 600, 1024)
+
+	r2 := httptest.NewRequest(http.MethodGet, "/health", nil)
+	r2.RemoteAddr = "127.0.0.1:50081"
+	w2 := httptest.NewRecorder()
+	hEnf.ServeHTTP(w2, r2)
+	if w2.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 in enforce mode, got %d", w2.Code)
+	}
+
+	// 3. Unreachable ML increments ml_errors
+	mlDown := newMLScorer("http://127.0.0.1:59996", 30*time.Millisecond, "enforce", 0.8)
+	hDown := buildProxyHandler(pool, newRateLimiter(600, 100), stats, newIPBlocklist(""), rc, mlDown, 600, 1024)
+
+	r3 := httptest.NewRequest(http.MethodGet, "/health", nil)
+	r3.RemoteAddr = "127.0.0.1:50082"
+	w3 := httptest.NewRecorder()
+	hDown.ServeHTTP(w3, r3)
+	if w3.Code != http.StatusOK {
+		t.Fatalf("expected 200 when ML is down, got %d", w3.Code)
+	}
+
+	snap := stats.snapshot(pool)
+	if snap.MLAnomaliesMonitor != 1 {
+		t.Fatalf("expected ml_anomalies_monitored=1, got %d", snap.MLAnomaliesMonitor)
+	}
+	if snap.MLAnomaliesBlocked != 1 {
+		t.Fatalf("expected ml_anomalies_blocked=1, got %d", snap.MLAnomaliesBlocked)
+	}
+	if snap.MLErrors != 1 {
+		t.Fatalf("expected ml_errors=1, got %d", snap.MLErrors)
+	}
+	if snap.RedisFallbacks != 3 {
+		t.Fatalf("expected redis_fallbacks=3, got %d", snap.RedisFallbacks)
+	}
+}
