@@ -79,14 +79,14 @@ func (rl *rateLimiter) allow(ip string) bool {
 }
 
 type trafficStats struct {
-	TotalRequests    uint64   `json:"total_requests"`
-	Allowed          uint64   `json:"allowed"`
-	Blocked403       uint64   `json:"blocked_403"`
-	Method405        uint64   `json:"method_rejected_405"`
-	RateLimited429   uint64   `json:"rate_limited_429"`
-	PayloadTooBig    uint64   `json:"payload_too_large_413"`
-	BackendDown503   uint64   `json:"backend_unavailable_503"`
-	HealthyBackends  []string `json:"healthy_backends"`
+	TotalRequests   uint64   `json:"total_requests"`
+	Allowed         uint64   `json:"allowed"`
+	Blocked403      uint64   `json:"blocked_403"`
+	Method405       uint64   `json:"method_rejected_405"`
+	RateLimited429  uint64   `json:"rate_limited_429"`
+	PayloadTooBig   uint64   `json:"payload_too_large_413"`
+	BackendDown503  uint64   `json:"backend_unavailable_503"`
+	HealthyBackends []string `json:"healthy_backends"`
 }
 
 type statsTracker struct {
@@ -290,6 +290,28 @@ func isBlockedPath(path string) bool {
 	return false
 }
 
+func hasThreatPattern(r *http.Request) bool {
+	combined := strings.ToLower(r.URL.EscapedPath() + "?" + r.URL.RawQuery)
+	suspiciousTokens := []string{
+		"../",
+		"..\\",
+		"%2e%2e",
+		"<script",
+		"javascript:",
+		"onerror=",
+		"onload=",
+		"union select",
+		"sleep(",
+		"benchmark(",
+	}
+	for _, token := range suspiciousTokens {
+		if strings.Contains(combined, token) {
+			return true
+		}
+	}
+	return false
+}
+
 func setSecurityHeaders(w http.ResponseWriter) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
@@ -383,7 +405,7 @@ func main() {
 			return
 		}
 
-		if isBlockedPath(r.URL.Path) {
+		if isBlockedPath(r.URL.Path) || hasThreatPattern(r) {
 			stats.b403.Add(1)
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			log.Printf("[PROXY] %s %s from %s -> status=403 (%s)",
