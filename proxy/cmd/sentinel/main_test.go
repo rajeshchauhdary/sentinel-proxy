@@ -1,11 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -482,5 +488,153 @@ func TestHandlerMLAndRedisStatsCounters(t *testing.T) {
 	}
 	if snap.RedisFallbacks != 3 {
 		t.Fatalf("expected redis_fallbacks=3, got %d", snap.RedisFallbacks)
+	}
+}
+
+func startMockRESP2Server(t *testing.T, blockedIPs map[string]bool) (addr string, closeFn func()) {
+	t.Helper()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to listen on mock RESP2 port: %v", err)
+	}
+
+	var mu sync.Mutex
+	counts := make(map[string]int)
+	expires := make(map[string]int)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				reader := bufio.NewReader(c)
+
+				for {
+					line, readErr := reader.ReadString('\n')
+					if readErr != nil {
+						if readErr != io.EOF {
+							_ = readErr
+						}
+						return
+					}
+					line = strings.TrimSuffix(line, "\r\n")
+					if !strings.HasPrefix(line, "*") {
+						return
+					}
+					argc, convErr := strconv.Atoi(line[1:])
+					if convErr != nil || argc <= 0 {
+						return
+					}
+
+					args := make([]string, 0, argc)
+					for i := 0; i < argc; i++ {
+						bulkLenLine, err := reader.ReadString('\n')
+						if err != nil {
+							return
+						}
+						bulkLenLine = strings.TrimSuffix(bulkLenLine, "\r\n")
+						if !strings.HasPrefix(bulkLenLine, "$") {
+							return
+						}
+						bulkLen, err := strconv.Atoi(bulkLenLine[1:])
+						if err != nil || bulkLen < 0 {
+							return
+						}
+						valBuf := make([]byte, bulkLen+2)
+						if _, err := io.ReadFull(reader, valBuf); err != nil {
+							return
+						}
+						args = append(args, string(valBuf[:bulkLen]))
+					}
+
+					cmd := strings.ToUpper(args[0])
+					mu.Lock()
+					switch cmd {
+					case "EXISTS":
+						if len(args) == 2 && blockedIPs[args[1]] {
+							_, _ = fmt.Fprint(c, ":1\r\n")
+						} else {
+							_, _ = fmt.Fprint(c, ":0\r\n")
+						}
+					case "INCR":
+						if len(args) == 2 {
+							counts[args[1]]++
+							_, _ = fmt.Fprintf(c, ":%d\r\n", counts[args[1]])
+						} else {
+							_, _ = fmt.Fprint(c, ":0\r\n")
+						}
+					case "EXPIRE":
+						if len(args) == 3 {
+							sec, _ := strconv.Atoi(args[2])
+							expires[args[1]] = sec
+							_, _ = fmt.Fprint(c, ":1\r\n")
+						} else {
+							_, _ = fmt.Fprint(c, ":0\r\n")
+						}
+					default:
+						_, _ = fmt.Fprint(c, "+OK\r\n")
+					}
+					mu.Unlock()
+				}
+			}(conn)
+		}
+	}()
+
+	return ln.Addr().String(), func() {
+		_ = ln.Close()
+		<-done
+	}
+}
+
+func TestHandlerRedisBlockedIPAndRateLimit(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+
+	redisAddr, closeRedis := startMockRESP2Server(t, map[string]bool{
+		"sentinel:blocked_ip:198.51.100.25": true,
+	})
+	defer closeRedis()
+
+	stats := &statsTracker{}
+	pool, err := newBackendPool(backend.URL, stats)
+	if err != nil {
+		t.Fatalf("failed to create backend pool: %v", err)
+	}
+	rc := newRedisClient("redis://"+redisAddr+"/0", 150*time.Millisecond)
+	handler := buildProxyHandler(pool, newRateLimiter(600, 100), stats, newIPBlocklist(""), rc, nil, 1, 1024)
+
+	// 1. IP blocked dynamically via Redis -> 403
+	blockedReq := httptest.NewRequest(http.MethodGet, "/health", nil)
+	blockedReq.RemoteAddr = "198.51.100.25:50090"
+	blockedRec := httptest.NewRecorder()
+	handler.ServeHTTP(blockedRec, blockedReq)
+	if blockedRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for Redis-blocked IP, got %d", blockedRec.Code)
+	}
+
+	// 2. First request from allowed IP with rpm=1 -> 200
+	okReq := httptest.NewRequest(http.MethodGet, "/health", nil)
+	okReq.RemoteAddr = "198.51.100.26:50091"
+	okRec := httptest.NewRecorder()
+	handler.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on first request with Redis rpm=1, got %d", okRec.Code)
+	}
+
+	// 3. Second request from same IP exceeds Redis rpm=1 -> 429
+	limitedReq := httptest.NewRequest(http.MethodGet, "/health", nil)
+	limitedReq.RemoteAddr = "198.51.100.26:50092"
+	limitedRec := httptest.NewRecorder()
+	handler.ServeHTTP(limitedRec, limitedReq)
+	if limitedRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on second request with Redis rpm=1, got %d", limitedRec.Code)
 	}
 }
