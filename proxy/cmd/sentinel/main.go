@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -9,10 +10,12 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -287,9 +290,34 @@ func main() {
 			r.Method, r.URL.Path, ip, rec.status, duration)
 	})
 
-	log.Printf("SentinelProxy running on http://localhost%s -> forwarding to %s (rpm=%d, burst=%d, max_body=%dB, blocked_ips=%d)",
-		listenAddr, backendURL, rpm, burst, maxBodyBytes, len(blocklist.blocked))
-	if err := http.ListenAndServe(listenAddr, handler); err != nil {
-		log.Fatalf("Proxy server failed: %v", err)
+	srv := &http.Server{
+		Addr:              listenAddr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		log.Printf("SentinelProxy running on http://localhost%s -> forwarding to %s (rpm=%d, burst=%d, max_body=%dB, blocked_ips=%d)",
+			listenAddr, backendURL, rpm, burst, maxBodyBytes, len(blocklist.blocked))
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("Proxy server failed: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	log.Println("Shutdown signal received, draining connections...")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("Graceful shutdown error: %v", err)
+	}
+	log.Println("SentinelProxy stopped cleanly.")
 }
