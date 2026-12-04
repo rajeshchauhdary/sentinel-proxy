@@ -291,11 +291,15 @@ func isBlockedPath(path string) bool {
 }
 
 func hasThreatPattern(r *http.Request) bool {
-	combined := strings.ToLower(r.URL.EscapedPath() + "?" + r.URL.RawQuery)
+	combined := strings.ToLower(r.RequestURI + " " + r.URL.EscapedPath() + "?" + r.URL.RawQuery)
 	suspiciousTokens := []string{
 		"../",
 		"..\\",
 		"%2e%2e",
+		"/etc/passwd",
+		"/etc/shadow",
+		"/proc/self",
+		"win.ini",
 		"<script",
 		"javascript:",
 		"onerror=",
