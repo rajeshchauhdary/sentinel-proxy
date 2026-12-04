@@ -223,3 +223,77 @@ func TestHandlerRateLimitBodyLimitAndAllBackendsDown(t *testing.T) {
 		t.Fatalf("expected 503 when all backends unhealthy, got %d", w4.Code)
 	}
 }
+
+func TestHandler403BlockedCases(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("backend should not receive 403 blocked requests")
+	}))
+	defer backend.Close()
+
+	stats := &statsTracker{}
+	pool, err := newBackendPool(backend.URL, stats)
+	if err != nil {
+		t.Fatalf("failed to create backend pool: %v", err)
+	}
+	handler := buildProxyHandler(pool, newRateLimiter(600, 100), stats, newIPBlocklist("203.0.113.50"), 1024)
+
+	cases := []struct {
+		name       string
+		target     string
+		remoteAddr string
+		userAgent  string
+	}{
+		{
+			name:       "blocked sensitive path",
+			target:     "/.env",
+			remoteAddr: "127.0.0.1:50010",
+			userAgent:  "curl/8.5.0",
+		},
+		{
+			name:       "query threat pattern",
+			target:     "/search?q=<script>alert(1)</script>",
+			remoteAddr: "127.0.0.1:50011",
+			userAgent:  "curl/8.5.0",
+		},
+		{
+			name:       "blocked scanner user-agent",
+			target:     "/health",
+			remoteAddr: "127.0.0.1:50012",
+			userAgent:  "sqlmap/1.7",
+		},
+		{
+			name:       "blocklisted IP",
+			target:     "/health",
+			remoteAddr: "203.0.113.50:50013",
+			userAgent:  "curl/8.5.0",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "http://localhost:8080"+tc.target, nil)
+			req.RequestURI = tc.target
+			req.RemoteAddr = tc.remoteAddr
+			req.Header.Set("User-Agent", tc.userAgent)
+
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("expected 403 for %s, got %d", tc.name, rec.Code)
+			}
+
+			var body map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("expected JSON error body, got error: %v", err)
+			}
+			if body["status"] != float64(http.StatusForbidden) {
+				t.Fatalf("expected status 403 in JSON payload, got %v", body["status"])
+			}
+		})
+	}
+
+	if got := stats.b403.Load(); got != uint64(len(cases)) {
+		t.Fatalf("expected blocked_403 counter to be %d, got %d", len(cases), got)
+	}
+}
