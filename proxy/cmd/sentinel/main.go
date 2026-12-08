@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -222,7 +223,7 @@ func newMLScorer(rawURL string, timeout time.Duration, mode string, threshold fl
 		return nil
 	}
 	normalizedMode := strings.ToLower(strings.TrimSpace(mode))
-	if normalizedMode != "enforce" {
+	if normalizedMode != "enforce" && normalizedMode != "shadow" {
 		normalizedMode = "monitor"
 	}
 	return &mlScorer{
@@ -315,6 +316,153 @@ func (m *mlScorer) evaluate(r *http.Request, ip string, stats *statsTracker) (bl
 	return false, out.effectiveScore()
 }
 
+type clientBehavior struct {
+	timestamps []time.Time
+	paths      []string
+	riskScore  float64
+	violations int
+	lastSeen   time.Time
+}
+
+type reputationTracker struct {
+	mu      sync.Mutex
+	clients map[string]*clientBehavior
+}
+
+func newReputationTracker() *reputationTracker {
+	return &reputationTracker{
+		clients: make(map[string]*clientBehavior),
+	}
+}
+
+func (rt *reputationTracker) observe(ip, reqPath string, now time.Time) (rps, meanIntervalMs, stdIntervalMs, repRisk float64, uniquePaths int, repeatedRatio float64) {
+	if rt == nil {
+		return 1.0, 0.0, 0.0, 0.0, 1, 1.0
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+
+	cb, ok := rt.clients[ip]
+	if !ok {
+		cb = &clientBehavior{lastSeen: now}
+		rt.clients[ip] = cb
+	}
+	cb.lastSeen = now
+	cb.timestamps = append(cb.timestamps, now)
+	cb.paths = append(cb.paths, reqPath)
+	if len(cb.timestamps) > 64 {
+		cb.timestamps = cb.timestamps[len(cb.timestamps)-64:]
+	}
+	if len(cb.paths) > 64 {
+		cb.paths = cb.paths[len(cb.paths)-64:]
+	}
+
+	pathCounts := make(map[string]int, len(cb.paths))
+	maxPathCount := 0
+	for _, p := range cb.paths {
+		pathCounts[p]++
+		if pathCounts[p] > maxPathCount {
+			maxPathCount = pathCounts[p]
+		}
+	}
+	uniquePaths = len(pathCounts)
+	if uniquePaths < 1 {
+		uniquePaths = 1
+	}
+	repeatedRatio = float64(maxPathCount) / float64(len(cb.paths))
+
+	n := len(cb.timestamps)
+	if n < 2 {
+		return 1.0, 0.0, 0.0, cb.riskScore, uniquePaths, repeatedRatio
+	}
+
+	elapsedSec := cb.timestamps[n-1].Sub(cb.timestamps[0]).Seconds()
+	if elapsedSec < 0.001 {
+		elapsedSec = 0.001
+	}
+	rps = float64(n) / elapsedSec
+
+	intervals := make([]float64, n-1)
+	sum := 0.0
+	for i := 1; i < n; i++ {
+		dtMs := float64(cb.timestamps[i].Sub(cb.timestamps[i-1])) / float64(time.Millisecond)
+		intervals[i-1] = dtMs
+		sum += dtMs
+	}
+	meanIntervalMs = sum / float64(len(intervals))
+
+	varSq := 0.0
+	for _, iv := range intervals {
+		diff := iv - meanIntervalMs
+		varSq += diff * diff
+	}
+	stdIntervalMs = math.Sqrt(varSq / float64(len(intervals)))
+
+	cb.riskScore = math.Max(0.0, cb.riskScore*0.92)
+	return rps, meanIntervalMs, stdIntervalMs, cb.riskScore, uniquePaths, repeatedRatio
+}
+
+func (rt *reputationTracker) recordOutcome(ip string, penalized bool, delta float64) float64 {
+	if rt == nil {
+		return 0.0
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+
+	cb, ok := rt.clients[ip]
+	if !ok {
+		cb = &clientBehavior{lastSeen: time.Now()}
+		rt.clients[ip] = cb
+	}
+	if penalized {
+		cb.violations++
+		cb.riskScore = math.Min(1.0, cb.riskScore+delta)
+	} else {
+		cb.riskScore = math.Max(0.0, cb.riskScore-delta)
+	}
+	return cb.riskScore
+}
+
+func (rt *reputationTracker) adaptiveRPM(ip string, baseRPM int) int {
+	if baseRPM <= 1 {
+		return 1
+	}
+	if rt == nil {
+		return baseRPM
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+
+	cb, ok := rt.clients[ip]
+	if !ok || cb.riskScore <= 0.25 {
+		return baseRPM
+	}
+	scale := 1.0 - 0.75*((cb.riskScore-0.25)/0.75)
+	if scale < 0.25 {
+		scale = 0.25
+	}
+	eff := int(math.Round(float64(baseRPM) * scale))
+	if eff < 1 {
+		eff = 1
+	}
+	return eff
+}
+
+func computeEnsembleRisk(mlScore, repRisk float64, rateLimited bool) float64 {
+	rateSignal := 0.0
+	if rateLimited {
+		rateSignal = 0.85
+	}
+	risk := 0.45*mlScore + 0.35*rateSignal + 0.20*repRisk
+	if risk < 0.0 {
+		return 0.0
+	}
+	if risk > 1.0 {
+		return 1.0
+	}
+	return math.Round(risk*10000) / 10000
+}
+
 type trafficStats struct {
 	TotalRequests      uint64            `json:"total_requests"`
 	Allowed            uint64            `json:"allowed"`
@@ -327,6 +475,7 @@ type trafficStats struct {
 	MLAnomaliesBlocked uint64            `json:"ml_anomalies_blocked"`
 	MLErrors           uint64            `json:"ml_errors"`
 	RedisFallbacks     uint64            `json:"redis_fallbacks"`
+	AvgRiskScore       float64           `json:"avg_risk_score"`
 	Reasons            map[string]uint64 `json:"reasons"`
 	HealthyBackends    []string          `json:"healthy_backends"`
 }
@@ -344,8 +493,30 @@ type statsTracker struct {
 	mlErrors    atomic.Uint64
 	redisFB     atomic.Uint64
 
-	reasonsMu sync.Mutex
-	reasons   map[string]uint64
+	riskSum    atomic.Uint64
+	riskCount  atomic.Uint64
+	reasonsMu  sync.Mutex
+	reasons    map[string]uint64
+}
+
+func (s *statsTracker) recordRisk(score float64) {
+	if s == nil {
+		return
+	}
+	s.riskSum.Add(uint64(math.Round(score * 10000)))
+	s.riskCount.Add(1)
+}
+
+func (s *statsTracker) avgRisk() float64 {
+	if s == nil {
+		return 0.0
+	}
+	cnt := s.riskCount.Load()
+	if cnt == 0 {
+		return 0.0
+	}
+	avg := float64(s.riskSum.Load()) / float64(cnt) / 10000.0
+	return math.Round(avg*10000) / 10000
 }
 
 func (s *statsTracker) recordReason(reason string) {
@@ -519,6 +690,7 @@ func (s *statsTracker) snapshot(pool *backendPool) trafficStats {
 		MLAnomaliesBlocked: s.mlBlocked.Load(),
 		MLErrors:           s.mlErrors.Load(),
 		RedisFallbacks:     s.redisFB.Load(),
+		AvgRiskScore:      s.avgRisk(),
 		Reasons:           s.reasonsSnapshot(),
 		HealthyBackends:    pool.healthyURLs(),
 	}
@@ -712,29 +884,46 @@ func buildProxyHandler(
 			return
 		}
 
-		allowedByRedis, redisUsed := redis.allowRate(ip, rpm)
-		if !redisUsed {
-			if redis != nil {
-				stats.redisFB.Add(1)
-			}
-			allowedByRedis = limiter.allow(ip)
-		}
-		if !allowedByRedis {
-			stats.r429.Add(1)
-			stats.recordReason("rate_limit_exceeded")
-			writeJSONError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Rate limit exceeded")
-			log.Printf("[PROXY] %s %s from %s -> status=429 (%s)",
-				r.Method, r.URL.Path, ip, time.Since(start))
-			return
-		}
+				rep := newReputationTracker()
+				_, _, _, priorRepRisk, _, _ := rep.observe(ip, r.URL.Path, start)
+				effRPM := rep.adaptiveRPM(ip, rpm)
 
-		if mlBlocked, score := ml.evaluate(r, ip, stats); mlBlocked {
-			stats.b403.Add(1)
-			writeJSONError(w, http.StatusForbidden, "anomaly_detected", "Request flagged as anomalous by ML scoring")
-			log.Printf("[PROXY] %s %s from %s -> status=403 ml_score=%.3f (%s)",
-				r.Method, r.URL.Path, ip, score, time.Since(start))
-			return
-		}
+				allowedByRedis, redisUsed := redis.allowRate(ip, effRPM)
+				if !redisUsed {
+					if redis != nil {
+						stats.redisFB.Add(1)
+					}
+					allowedByRedis = limiter.allow(ip)
+				}
+				if !allowedByRedis {
+					stats.r429.Add(1)
+					stats.recordReason("rate_limit_exceeded")
+					if effRPM < rpm {
+						stats.recordReason("adaptive_rate_limit")
+					}
+					updatedRisk := rep.recordOutcome(ip, true, 0.20)
+					stats.recordRisk(computeEnsembleRisk(0.0, updatedRisk, true))
+					writeJSONError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Rate limit exceeded")
+					log.Printf("[PROXY] %s %s from %s -> status=429 eff_rpm=%d rep_risk=%.2f (%s)",
+						r.Method, r.URL.Path, ip, effRPM, updatedRisk, time.Since(start))
+					return
+				}
+
+				mlBlocked, score := ml.evaluate(r, ip, stats)
+				ensembleRisk := computeEnsembleRisk(score, priorRepRisk, false)
+				stats.recordRisk(ensembleRisk)
+				if score >= 0.75 {
+					rep.recordOutcome(ip, true, 0.15)
+				} else {
+					rep.recordOutcome(ip, false, 0.03)
+				}
+				if mlBlocked {
+					stats.b403.Add(1)
+					writeJSONError(w, http.StatusForbidden, "anomaly_detected", "Request flagged as anomalous by ML scoring")
+					log.Printf("[PROXY] %s %s from %s -> status=403 ml_score=%.3f risk=%.3f (%s)",
+						r.Method, r.URL.Path, ip, score, ensembleRisk, time.Since(start))
+					return
+				}
 
 		targetNode := pool.nextHealthy()
 		if targetNode == nil {
