@@ -6,10 +6,10 @@ Every incoming HTTP request traverses a sequential, low-overhead data path insid
 2. **Client Identification & Blocklist Check:** Extracts client IP and checks explicit blocklists before forwarding.
 3. **Rule-Based Filtering:** Evaluates suspicious path, query, and user-agent patterns.
 4. **Rate-Limit Evaluation:** Applies per-client token-bucket limits (backed by Redis when `REDIS_URL` is configured, with automatic fallback to local in-memory limiting).
-5. **Behavioral Feature Extraction & ML Scoring:** Computes rolling client traffic features and queries the local Python ML scoring service (`ml/scorer_service.py`) within a strict timeout (`ML_SERVICE_TIMEOUT_MS`).
+5. **Behavioral Feature Extraction & ML Scoring:** Computes request rate and `4xx` ratio metrics and posts them to the local Python ML scoring service (`ml/scorer_service.py`) within a strict timeout (`ML_SERVICE_TIMEOUT_MS`).
 6. **Decision & Action Execution:**
-   - `monitor` / `shadow`: Logs anomaly predictions without blocking legitimate traffic.
-   - `enforce`: Blocks high-risk traffic (`403 Forbidden`) or throttles abusive bursts (`429 Too Many Requests`), while forwarding safe traffic to healthy backends.
+   - `monitor`: Logs anomaly predictions without blocking traffic.
+   - `enforce`: Rejects requests exceeding anomaly threshold/flags (`403 Forbidden`) when configured, while forwarding safe traffic to healthy backends.
 
 ## 2. Traffic Simulation & Dataset Generation
 Controlled scenarios are generated locally using `simulator/simulate.py` against the local proxy test environment:
