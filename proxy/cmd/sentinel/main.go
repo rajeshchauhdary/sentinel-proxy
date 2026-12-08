@@ -189,8 +189,22 @@ type mlScorer struct {
 }
 
 type mlScoreResponse struct {
+	Score        float64 `json:"score"`
+	Anomaly      bool    `json:"anomaly"`
 	AnomalyScore float64 `json:"anomaly_score"`
 	IsAnomaly    bool    `json:"is_anomaly"`
+	ModelVersion string  `json:"model_version"`
+}
+
+func (r mlScoreResponse) effectiveScore() float64 {
+	if r.Score > 0 || r.AnomalyScore == 0 {
+		return r.Score
+	}
+	return r.AnomalyScore
+}
+
+func (r mlScoreResponse) effectiveAnomaly() bool {
+	return r.Anomaly || r.IsAnomaly
 }
 
 func getEnvFloat(key string, fallback float64) float64 {
@@ -229,12 +243,24 @@ func (m *mlScorer) evaluate(r *http.Request, ip string, stats *statsTracker) (bl
 		endpoint += "/score"
 	}
 
+	totalReq := float64(stats.total.Load())
+	if totalReq < 1 {
+		totalReq = 1
+	}
+	err4xx := float64(stats.b403.Load() + stats.m405.Load() + stats.r429.Load() + stats.p413.Load())
 	payload := map[string]any{
-		"ip":         ip,
-		"method":     r.Method,
-		"path":       r.URL.Path,
-		"query_len":  len(r.URL.RawQuery),
-		"user_agent": r.Header.Get("User-Agent"),
+		"ip":                  ip,
+		"method":              r.Method,
+		"path":                r.URL.Path,
+		"query_len":           len(r.URL.RawQuery),
+		"user_agent":          r.Header.Get("User-Agent"),
+		"requests_per_sec":    totalReq,
+		"mean_interval_ms":    0.0,
+		"std_interval_ms":     0.0,
+		"unique_paths":        1,
+		"repeated_path_ratio": 1.0,
+		"err_4xx_ratio":       err4xx / totalReq,
+		"mean_latency_ms":     0.0,
 	}
 	rawBody, err := json.Marshal(payload)
 	if err != nil {
@@ -267,19 +293,19 @@ func (m *mlScorer) evaluate(r *http.Request, ip string, stats *statsTracker) (bl
 		return false, 0
 	}
 
-	isAnomalous := out.IsAnomaly || out.AnomalyScore >= m.threshold
+	isAnomalous := out.effectiveAnomaly() || out.effectiveScore() >= m.threshold
 	if !isAnomalous {
-		return false, out.AnomalyScore
+		return false, out.effectiveScore()
 	}
 
 	if m.mode == "enforce" {
 		stats.mlBlocked.Add(1)
-		return true, out.AnomalyScore
+		return true, out.effectiveScore()
 	}
 
 	stats.mlMonitored.Add(1)
-	log.Printf("[ML] monitor anomaly detected for %s %s from %s (score=%.3f)", r.Method, r.URL.Path, ip, out.AnomalyScore)
-	return false, out.AnomalyScore
+	log.Printf("[ML] monitor anomaly detected for %s %s from %s (score=%.3f)", r.Method, r.URL.Path, ip, out.effectiveScore())
+	return false, out.effectiveScore()
 }
 
 type trafficStats struct {
