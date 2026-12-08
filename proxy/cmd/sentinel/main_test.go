@@ -741,3 +741,110 @@ func TestStatsEndpointJSONShapeAndInitialZeros(t *testing.T) {
 		t.Errorf("missing expected key \"healthy_backends\" in /_sentinel/stats JSON")
 	}
 }
+func TestDecisionReasonsAndMLBehavioralPayload(t *testing.T) {
+	var seenPayload map[string]any
+	scorer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/score" {
+			http.NotFound(w, r)
+			return
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("failed to decode /score payload: %v", err)
+		}
+		seenPayload = payload
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"score":0.92,"anomaly":true,"model_version":"isoforest-v1"}`))
+	}))
+	defer scorer.Close()
+
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer backend.Close()
+
+	stats := &statsTracker{}
+	pool, err := newBackendPool(backend.URL, stats)
+	if err != nil {
+		t.Fatalf("failed to build backend pool: %v", err)
+	}
+
+	// Monitor mode: anomaly is recorded under ml_anomaly_monitor and forwarded
+	monitorHandler := buildProxyHandler(
+		pool,
+		newRateLimiter(60, 1),
+		stats,
+		newIPBlocklist(""),
+		nil,
+		newMLScorer(scorer.URL, 500*time.Millisecond, "monitor", 0.8),
+		60,
+		1024,
+	)
+
+	req1 := httptest.NewRequest(http.MethodGet, "/api/products", nil)
+	req1.RemoteAddr = "10.20.0.1:1234"
+	rec1 := httptest.NewRecorder()
+	monitorHandler.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("expected 200 in monitor mode, got %d", rec1.Code)
+	}
+
+	// Second immediate request exceeds burst=1 -> rate_limit_exceeded
+	req2 := httptest.NewRequest(http.MethodGet, "/api/products", nil)
+	req2.RemoteAddr = "10.20.0.1:1234"
+	rec2 := httptest.NewRecorder()
+	monitorHandler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on burst overflow, got %d", rec2.Code)
+	}
+
+	// Enforce mode: anomaly above threshold is blocked with 403 and ml_anomaly_enforce reason
+	enforceHandler := buildProxyHandler(
+		pool,
+		newRateLimiter(60, 5),
+		stats,
+		newIPBlocklist(""),
+		nil,
+		newMLScorer(scorer.URL, 500*time.Millisecond, "enforce", 0.8),
+		60,
+		1024,
+	)
+
+	req3 := httptest.NewRequest(http.MethodGet, "/api/products", nil)
+	req3.RemoteAddr = "10.20.0.2:1234"
+	rec3 := httptest.NewRecorder()
+	enforceHandler.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 in enforce mode, got %d", rec3.Code)
+	}
+
+	if seenPayload == nil {
+		t.Fatalf("expected /score payload to be captured")
+	}
+	expectedFeatureKeys := []string{
+		"requests_per_sec",
+		"mean_interval_ms",
+		"std_interval_ms",
+		"unique_paths",
+		"repeated_path_ratio",
+		"err_4xx_ratio",
+		"mean_latency_ms",
+	}
+	for _, key := range expectedFeatureKeys {
+		if _, ok := seenPayload[key]; !ok {
+			t.Errorf("missing expected behavioral feature key %q in /score payload", key)
+		}
+	}
+
+	reasons := stats.reasonsSnapshot()
+	if reasons["ml_anomaly_monitor"] < 1 {
+		t.Errorf("expected ml_anomaly_monitor >= 1, got %v", reasons)
+	}
+	if reasons["rate_limit_exceeded"] < 1 {
+		t.Errorf("expected rate_limit_exceeded >= 1, got %v", reasons)
+	}
+	if reasons["ml_anomaly_enforce"] < 1 {
+		t.Errorf("expected ml_anomaly_enforce >= 1, got %v", reasons)
+	}
+}
