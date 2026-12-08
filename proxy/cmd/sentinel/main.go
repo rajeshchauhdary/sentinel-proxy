@@ -7,6 +7,9 @@ import (
 	"log"
 	"math"
 	"net"
+	"fmt"
+	"encoding/binary"
+	"crypto/md5"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -463,6 +466,248 @@ func computeEnsembleRisk(mlScore, repRisk float64, rateLimited bool) float64 {
 	return math.Round(risk*10000) / 10000
 }
 
+type pgConfig struct {
+	host     string
+	port     string
+	user     string
+	password string
+	dbname   string
+}
+
+func parsePGConfig(dsn string) (pgConfig, error) {
+	cfg := pgConfig{
+		host:   "127.0.0.1",
+		port:   "5432",
+		user:   "sentinel",
+		dbname: "sentinel",
+	}
+	trimmed := strings.TrimSpace(dsn)
+	if trimmed == "" {
+		return cfg, fmt.Errorf("empty DATABASE_URL")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" {
+		return cfg, fmt.Errorf("invalid DATABASE_URL: %w", err)
+	}
+	if u.Hostname() != "" {
+		cfg.host = u.Hostname()
+	}
+	if u.Port() != "" {
+		cfg.port = u.Port()
+	}
+	if u.User != nil {
+		if u.User.Username() != "" {
+			cfg.user = u.User.Username()
+		}
+		if pw, ok := u.User.Password(); ok {
+			cfg.password = pw
+		}
+	}
+	dbName := strings.TrimPrefix(u.Path, "/")
+	if dbName != "" {
+		cfg.dbname = dbName
+	}
+	return cfg, nil
+}
+
+type pgLiveWriter struct {
+	dsn  string
+	mu   sync.Mutex
+	conn net.Conn
+}
+
+func newPGLiveWriter(dsn string) *pgLiveWriter {
+	if strings.TrimSpace(dsn) == "" {
+		return nil
+	}
+	return &pgLiveWriter{dsn: strings.TrimSpace(dsn)}
+}
+
+func (p *pgLiveWriter) closeLocked() {
+	if p.conn != nil {
+		_ = p.conn.Close()
+		p.conn = nil
+	}
+}
+
+func writePGStartup(conn net.Conn, cfg pgConfig) error {
+	params := []string{"user", cfg.user, "database", cfg.dbname, "client_encoding", "UTF8"}
+	var body []byte
+	for i := 0; i < len(params); i += 2 {
+		body = append(body, params[i]...)
+		body = append(body, 0)
+		body = append(body, params[i+1]...)
+		body = append(body, 0)
+	}
+	body = append(body, 0)
+
+	totalLen := uint32(4 + 4 + len(body))
+	pkt := make([]byte, totalLen)
+	binary.BigEndian.PutUint32(pkt[0:4], totalLen)
+	binary.BigEndian.PutUint32(pkt[4:8], 196608) // protocol 3.0
+	copy(pkt[8:], body)
+	_, err := conn.Write(pkt)
+	return err
+}
+
+func readPGMsg(conn net.Conn) (byte, []byte, error) {
+	hdr := make([]byte, 5)
+	if _, err := conn.Read(hdr); err != nil {
+		return 0, nil, err
+	}
+	msgType := hdr[0]
+	msgLen := binary.BigEndian.Uint32(hdr[1:5])
+	if msgLen < 4 || msgLen > 16*1024*1024 {
+		return 0, nil, fmt.Errorf("invalid pg message length: %d", msgLen)
+	}
+	payload := make([]byte, msgLen-4)
+	rem := payload
+	for len(rem) > 0 {
+		n, err := conn.Read(rem)
+		if err != nil {
+			return 0, nil, err
+		}
+		rem = rem[n:]
+	}
+	return msgType, payload, nil
+}
+
+func sendPGPassword(conn net.Conn, cfg pgConfig, authType uint32, salt []byte) error {
+	var secret string
+	switch authType {
+	case 3: // cleartext
+		secret = cfg.password
+	case 5: // md5
+		if len(salt) < 4 {
+			return fmt.Errorf("short md5 salt")
+		}
+		h1 := fmt.Sprintf("%x", md5.Sum([]byte(cfg.password+cfg.user)))
+		h2 := fmt.Sprintf("%x", md5.Sum(append([]byte(h1), salt[:4]...)))
+		secret = "md5" + h2
+	default:
+		return fmt.Errorf("unsupported pg auth type: %d", authType)
+	}
+	pkt := make([]byte, 4+1+len(secret)+1)
+	binary.BigEndian.PutUint32(pkt[0:4], uint32(len(pkt)))
+	pkt[4] = 'p'
+	copy(pkt[5:], secret)
+	_, err := conn.Write(pkt)
+	return err
+}
+
+func (p *pgLiveWriter) connectLocked() (net.Conn, error) {
+	if p.conn != nil {
+		return p.conn, nil
+	}
+	cfg, err := parsePGConfig(p.dsn)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(cfg.host, cfg.port), 2*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := writePGStartup(conn, cfg); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	for {
+		typeByte, payload, err := readPGMsg(conn)
+		if err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		switch typeByte {
+		case 'R':
+			if len(payload) < 4 {
+				_ = conn.Close()
+				return nil, fmt.Errorf("malformed auth packet")
+			}
+			authCode := binary.BigEndian.Uint32(payload[0:4])
+			if authCode == 0 {
+				continue
+			}
+			if err := sendPGPassword(conn, cfg, authCode, payload[4:]); err != nil {
+				_ = conn.Close()
+				return nil, err
+			}
+		case 'Z':
+			_ = conn.SetDeadline(time.Time{})
+			p.conn = conn
+			return conn, nil
+		case 'E':
+			_ = conn.Close()
+			return nil, fmt.Errorf("postgres startup error: %s", string(payload))
+		}
+	}
+}
+
+func sqlQuote(s string) string {
+	clean := strings.ReplaceAll(s, "\x00", "")
+	return "'" + strings.ReplaceAll(clean, "'", "''") + "'"
+}
+
+func (p *pgLiveWriter) writeEvent(ev securityEvent) error {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	conn, err := p.connectLocked()
+	if err != nil {
+		return err
+	}
+
+	isBlocked := 0
+	violations := 0
+	statusLabel := "normal"
+	if ev.Decision == "BLOCK_403" {
+		isBlocked = 1
+		violations = 1
+		statusLabel = "flagged"
+	} else if ev.Decision == "THROTTLE_429" {
+		violations = 1
+		statusLabel = "throttled"
+	}
+
+	sql := fmt.Sprintf(
+		"INSERT INTO security_events (occurred_at, client_ip, method, path, status_code, risk_score, ml_score, decision, reason, latency_ms) VALUES (%s, %s, %s, %s, %d, %f, %f, %s, %s, %f); "+
+			"INSERT INTO clients (client_ip, reputation_score, status, violations, total_requests, blocked_requests) VALUES (%s, %f, %s, %d, 1, %d) "+
+			"ON CONFLICT (client_ip) DO UPDATE SET reputation_score = GREATEST(clients.reputation_score, EXCLUDED.reputation_score), status = EXCLUDED.status, violations = clients.violations + EXCLUDED.violations, last_seen = NOW(), total_requests = clients.total_requests + 1, blocked_requests = clients.blocked_requests + EXCLUDED.blocked_requests;",
+		sqlQuote(ev.Timestamp), sqlQuote(ev.ClientIP), sqlQuote(ev.Method), sqlQuote(ev.Path),
+		ev.StatusCode, ev.RiskScore, ev.MLScore, sqlQuote(ev.Decision), sqlQuote(ev.Reason), ev.LatencyMs,
+		sqlQuote(ev.ClientIP), ev.RiskScore, sqlQuote(statusLabel), violations, isBlocked,
+	)
+
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	pkt := make([]byte, 4+1+len(sql)+1)
+	binary.BigEndian.PutUint32(pkt[0:4], uint32(len(pkt)))
+	pkt[4] = 'Q'
+	copy(pkt[5:], sql)
+	if _, err := conn.Write(pkt); err != nil {
+		p.closeLocked()
+		return err
+	}
+
+	for {
+		typeByte, payload, err := readPGMsg(conn)
+		if err != nil {
+			p.closeLocked()
+			return err
+		}
+		switch typeByte {
+		case 'Z':
+			_ = conn.SetDeadline(time.Time{})
+			return nil
+		case 'E':
+			_ = conn.SetDeadline(time.Time{})
+			return fmt.Errorf("postgres query error: %s", string(payload))
+		}
+	}
+}
+
 type securityEvent struct {
 	Timestamp  string  `json:"timestamp"`
 	ClientIP   string  `json:"client_ip"`
@@ -477,19 +722,21 @@ type securityEvent struct {
 }
 
 type asyncEventQueue struct {
-	ch      chan securityEvent
-	dropped atomic.Uint64
-	logPath string
-	mu      sync.Mutex
+	ch       chan securityEvent
+	dropped  atomic.Uint64
+	logPath  string
+	pgWriter *pgLiveWriter
+	mu       sync.Mutex
 }
 
-func newAsyncEventQueue(bufferSize int, logPath string) *asyncEventQueue {
+func newAsyncEventQueue(bufferSize int, logPath string, pgWriter *pgLiveWriter) *asyncEventQueue {
 	if bufferSize < 16 {
 		bufferSize = 256
 	}
 	return &asyncEventQueue{
-		ch:      make(chan securityEvent, bufferSize),
-		logPath: strings.TrimSpace(logPath),
+		ch:       make(chan securityEvent, bufferSize),
+		logPath:  strings.TrimSpace(logPath),
+		pgWriter: pgWriter,
 	}
 }
 
@@ -505,7 +752,15 @@ func (q *asyncEventQueue) enqueue(ev securityEvent) {
 }
 
 func (q *asyncEventQueue) writeEvent(ev securityEvent) {
-	if q == nil || q.logPath == "" {
+	if q == nil {
+		return
+	}
+	if q.pgWriter != nil {
+		if err := q.pgWriter.writeEvent(ev); err == nil {
+			return
+		}
+	}
+	if q.logPath == "" {
 		return
 	}
 	b, err := json.Marshal(ev)
@@ -1051,7 +1306,8 @@ func main() {
 	mlThreshold := getEnvFloat("ML_ANOMALY_THRESHOLD", 0.8)
 	ml := newMLScorer(getEnv("ML_SERVICE_URL", ""), time.Duration(mlTimeoutMs)*time.Millisecond, mlMode, mlThreshold)
 
-	eventQueue := newAsyncEventQueue(1024, getEnv("SECURITY_EVENT_LOG_PATH", ""))
+	pgWriter := newPGLiveWriter(getEnv("DATABASE_URL", ""))
+	eventQueue := newAsyncEventQueue(1024, getEnv("SECURITY_EVENT_LOG_PATH", ""), pgWriter)
 	stats := &statsTracker{eventQueue: eventQueue}
 	pool, err := newBackendPool(backendList, stats)
 	if err != nil {
