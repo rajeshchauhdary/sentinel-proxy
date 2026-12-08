@@ -1,0 +1,4 @@
+window_start,window_requests,requests_per_sec,mean_interval_ms,std_interval_ms,unique_paths,repeated_path_ratio,err_4xx_ratio,mean_latency_ms,profile
+2026-12-08T04:37:58.509495+00:00,5,1.934,646.45,46.87,3,0.4,0.0,13.5,normal
+2026-12-08T04:38:01.489662+00:00,5,2.498,500.48,163.25,3,0.4,0.0,4.74,normal
+2026-12-08T04:38:03.997628+00:00,5,2.522,495.68,92.99,3,0.4,0.0,2.25,normal

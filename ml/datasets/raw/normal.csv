@@ -1,0 +1,17 @@
+timestamp,requested_scenario,active_profile,method,path,status,latency_ms
+2026-12-08T04:37:58.509495+00:00,normal,normal,GET,/api/search?q=laptop,200,54.88
+2026-12-08T04:37:59.172215+00:00,normal,normal,GET,/api/products,200,2.67
+2026-12-08T04:37:59.854258+00:00,normal,normal,GET,/health,200,3.43
+2026-12-08T04:38:00.420418+00:00,normal,normal,GET,/api/products,200,2.8
+2026-12-08T04:38:01.095296+00:00,normal,normal,GET,/health,200,3.7
+2026-12-08T04:38:01.489662+00:00,normal,normal,GET,/health,200,7.72
+2026-12-08T04:38:02.229125+00:00,normal,normal,GET,/api/search?q=laptop,200,5.93
+2026-12-08T04:38:02.507539+00:00,normal,normal,GET,/health,200,3.84
+2026-12-08T04:38:03.003901+00:00,normal,normal,GET,/api/search?q=laptop,200,2.99
+2026-12-08T04:38:03.491582+00:00,normal,normal,GET,/api/products,200,3.21
+2026-12-08T04:38:03.997628+00:00,normal,normal,GET,/health,200,1.86
+2026-12-08T04:38:04.534509+00:00,normal,normal,GET,/api/search?q=laptop,200,3.03
+2026-12-08T04:38:04.924878+00:00,normal,normal,GET,/api/search?q=laptop,200,2.04
+2026-12-08T04:38:05.551985+00:00,normal,normal,GET,/health,200,1.76
+2026-12-08T04:38:05.980355+00:00,normal,normal,GET,/api/products,200,2.57
+2026-12-08T04:38:06.367582+00:00,normal,normal,GET,/api/products,200,2.41

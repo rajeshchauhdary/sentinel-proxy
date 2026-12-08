@@ -779,7 +779,9 @@ func (q *asyncEventQueue) writeEvent(ev securityEvent) {
 	if err != nil {
 		return
 	}
-	_, _ = f.Write(append(b, '\n'))
+	if _, err := f.Write(append(b, '\n')); err != nil {
+	} else {
+	}
 	_ = f.Close()
 }
 
@@ -1359,8 +1361,8 @@ func main() {
 	if ml != nil {
 		mlStatus = "enabled"
 	}
-	log.Printf("SentinelProxy config: redis=%s ml=%s ml_mode=%s ml_threshold=%.2f ml_timeout_ms=%d",
-		redisStatus, mlStatus, mlMode, mlThreshold, mlTimeoutMs)
+	log.Printf("SentinelProxy config: redis=%s ml=%s ml_mode=%s ml_threshold=%.2f ml_timeout_ms=%d event_log=%q",
+		redisStatus, mlStatus, mlMode, mlThreshold, mlTimeoutMs, eventQueue.logPath)
 
 	go func() {
 		log.Printf("SentinelProxy running on http://localhost%s -> backends=%s (rpm=%d, burst=%d, max_body=%dB, blocked_ips=%d)",
