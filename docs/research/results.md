@@ -27,4 +27,4 @@ Populate these tables from controlled benchmark runs (`direct backend` vs. `prox
 
 | Model Version | Algorithm | Precision | Recall | F1 Score | False Positive Rate |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `isoforest-v1` | Isolation Forest (`contamination=0.2`, holdout n=15) | 0.0000 | 0.0000 | 0.0000 | 1.0000 |
+| `isoforest-v1` | Isolation Forest (`normal` baseline train, `contamination=0.05`) | 1.0000 | 0.0364 | 0.0702 | 0.0000 |
