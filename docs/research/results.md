@@ -1,0 +1,29 @@
+# Experimental Setup & Evaluation Results
+
+## 1. Test Environment
+- **Proxy Engine:** Go HTTP reverse proxy (`proxy/cmd/sentinel/main.go`) listening on `:8080`, forwarding to local demo backend (`:8081`).
+- **ML Inference Service:** Python HTTP scorer (`ml/scorer_service.py`) serving `IsolationForest` predictions on `:8002`.
+- **State Store:** Optional Redis instance (`:6379`) with automatic in-memory fallback.
+- **Traffic Generator:** `simulator/simulate.py` executing repeatable local scenarios (`normal`, `bot`, `login-abuse`, `flood`, `mixed`).
+
+## 2. Functional & Resilience Verification
+| Test Scenario | Expected Behavior | Observed Result |
+| :--- | :--- | :--- |
+| Normal browsing traffic | Forwarded to healthy backend (`200 OK`) | Verified (`simulator/simulate.py --scenario normal`) |
+| Burst / flood traffic exceeding RPM + burst | Rate-limited with `429 Too Many Requests` | Verified via token-bucket limiter & `/_sentinel/stats` |
+| Blocked IP / disallowed HTTP method | Rejected immediately (`403` / `405`) | Verified in `proxy/cmd/sentinel/main_test.go` |
+| ML service stopped / unreachable | Graceful fallback to rules + rate limiting without dropping traffic | Verified via `ML_SERVICE_TIMEOUT_MS` timeout handling |
+| Redis stopped / unreachable | Automatic fallback to local in-memory rate limiter | Verified in Redis rate-limit fallback path |
+
+## 3. Benchmark & ML Evaluation Matrix (Measured on Local Hardware)
+Populate these tables from controlled benchmark runs (`direct backend` vs. `proxy + rules` vs. `proxy + rules + ML`):
+
+| Configuration | Throughput (req/s) | p50 Latency (ms) | p95 Latency (ms) | p99 Latency (ms) |
+| :--- | :--- | :--- | :--- | :--- |
+| Direct Backend (`:8081`) | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
+| Proxy + Rules + Rate Limit | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
+| Proxy + Rules + Rate Limit + ML (`enforce`) | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
+
+| Model Version | Algorithm | Precision | Recall | F1 Score | False Positive Rate |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `isoforest-v1` | Isolation Forest (`contamination=0.2`) | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
