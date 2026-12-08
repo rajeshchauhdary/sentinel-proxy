@@ -463,6 +463,88 @@ func computeEnsembleRisk(mlScore, repRisk float64, rateLimited bool) float64 {
 	return math.Round(risk*10000) / 10000
 }
 
+type securityEvent struct {
+	Timestamp  string  `json:"timestamp"`
+	ClientIP   string  `json:"client_ip"`
+	Method     string  `json:"method"`
+	Path       string  `json:"path"`
+	StatusCode int     `json:"status_code"`
+	RiskScore  float64 `json:"risk_score"`
+	MLScore    float64 `json:"ml_score"`
+	Decision   string  `json:"decision"`
+	Reason     string  `json:"reason"`
+	LatencyMs  float64 `json:"latency_ms"`
+}
+
+type asyncEventQueue struct {
+	ch      chan securityEvent
+	dropped atomic.Uint64
+	logPath string
+	mu      sync.Mutex
+}
+
+func newAsyncEventQueue(bufferSize int, logPath string) *asyncEventQueue {
+	if bufferSize < 16 {
+		bufferSize = 256
+	}
+	return &asyncEventQueue{
+		ch:      make(chan securityEvent, bufferSize),
+		logPath: strings.TrimSpace(logPath),
+	}
+}
+
+func (q *asyncEventQueue) enqueue(ev securityEvent) {
+	if q == nil {
+		return
+	}
+	select {
+	case q.ch <- ev:
+	default:
+		q.dropped.Add(1)
+	}
+}
+
+func (q *asyncEventQueue) writeEvent(ev securityEvent) {
+	if q == nil || q.logPath == "" {
+		return
+	}
+	b, err := json.Marshal(ev)
+	if err != nil {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	f, err := os.OpenFile(q.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	_, _ = f.Write(append(b, '\n'))
+	_ = f.Close()
+}
+
+func (q *asyncEventQueue) start(ctx context.Context) {
+	if q == nil {
+		return
+	}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				for {
+					select {
+					case ev := <-q.ch:
+						q.writeEvent(ev)
+					default:
+						return
+					}
+				}
+			case ev := <-q.ch:
+				q.writeEvent(ev)
+			}
+		}
+	}()
+}
+
 type trafficStats struct {
 	TotalRequests      uint64            `json:"total_requests"`
 	Allowed            uint64            `json:"allowed"`
@@ -476,6 +558,7 @@ type trafficStats struct {
 	MLErrors           uint64            `json:"ml_errors"`
 	RedisFallbacks     uint64            `json:"redis_fallbacks"`
 	AvgRiskScore       float64           `json:"avg_risk_score"`
+	DroppedEvents      uint64            `json:"dropped_events"`
 	Reasons            map[string]uint64 `json:"reasons"`
 	HealthyBackends    []string          `json:"healthy_backends"`
 }
@@ -493,8 +576,9 @@ type statsTracker struct {
 	mlErrors    atomic.Uint64
 	redisFB     atomic.Uint64
 
-	riskSum    atomic.Uint64
-	riskCount  atomic.Uint64
+	riskSum       atomic.Uint64
+	riskCount     atomic.Uint64
+	eventQueue    *asyncEventQueue
 	reasonsMu  sync.Mutex
 	reasons    map[string]uint64
 }
@@ -691,6 +775,7 @@ func (s *statsTracker) snapshot(pool *backendPool) trafficStats {
 		MLErrors:           s.mlErrors.Load(),
 		RedisFallbacks:     s.redisFB.Load(),
 		AvgRiskScore:      s.avgRisk(),
+		DroppedEvents:     func() uint64 { if s.eventQueue == nil { return 0 }; return s.eventQueue.dropped.Load() }(),
 		Reasons:           s.reasonsSnapshot(),
 		HealthyBackends:    pool.healthyURLs(),
 	}
@@ -898,6 +983,7 @@ func buildProxyHandler(
 				if !allowedByRedis {
 					stats.r429.Add(1)
 					stats.recordReason("rate_limit_exceeded")
+					if stats.eventQueue != nil { stats.eventQueue.enqueue(securityEvent{Timestamp: start.UTC().Format(time.RFC3339Nano), ClientIP: ip, Method: r.Method, Path: r.URL.Path, StatusCode: http.StatusTooManyRequests, RiskScore: computeEnsembleRisk(0.0, updatedRisk, true), Decision: "THROTTLE_429", Reason: "rate_limit_exceeded", LatencyMs: float64(time.Since(start).Microseconds()) / 1000.0}) }
 					if effRPM < rpm {
 						stats.recordReason("adaptive_rate_limit")
 					}
@@ -919,6 +1005,7 @@ func buildProxyHandler(
 				}
 				if mlBlocked {
 					stats.b403.Add(1)
+					if stats.eventQueue != nil { stats.eventQueue.enqueue(securityEvent{Timestamp: start.UTC().Format(time.RFC3339Nano), ClientIP: ip, Method: r.Method, Path: r.URL.Path, StatusCode: http.StatusForbidden, RiskScore: ensembleRisk, MLScore: score, Decision: "BLOCK_403", Reason: "ml_anomaly_enforce", LatencyMs: float64(time.Since(start).Microseconds()) / 1000.0}) }
 					writeJSONError(w, http.StatusForbidden, "anomaly_detected", "Request flagged as anomalous by ML scoring")
 					log.Printf("[PROXY] %s %s from %s -> status=403 ml_score=%.3f risk=%.3f (%s)",
 						r.Method, r.URL.Path, ip, score, ensembleRisk, time.Since(start))
@@ -964,7 +1051,8 @@ func main() {
 	mlThreshold := getEnvFloat("ML_ANOMALY_THRESHOLD", 0.8)
 	ml := newMLScorer(getEnv("ML_SERVICE_URL", ""), time.Duration(mlTimeoutMs)*time.Millisecond, mlMode, mlThreshold)
 
-	stats := &statsTracker{}
+	eventQueue := newAsyncEventQueue(1024, getEnv("SECURITY_EVENT_LOG_PATH", ""))
+	stats := &statsTracker{eventQueue: eventQueue}
 	pool, err := newBackendPool(backendList, stats)
 	if err != nil {
 		log.Fatalf("Invalid backend configuration %q: %v", backendList, err)
@@ -973,6 +1061,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	eventQueue.start(ctx)
 	pool.startHealthChecks(ctx, time.Duration(healthIntervalSec)*time.Second)
 
 	limiter := newRateLimiter(rpm, burst)
