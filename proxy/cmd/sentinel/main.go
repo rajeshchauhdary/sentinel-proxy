@@ -733,11 +733,17 @@ func newAsyncEventQueue(bufferSize int, logPath string, pgWriter *pgLiveWriter) 
 	if bufferSize < 16 {
 		bufferSize = 256
 	}
-	return &asyncEventQueue{
+	q := &asyncEventQueue{
 		ch:       make(chan securityEvent, bufferSize),
 		logPath:  strings.TrimSpace(logPath),
 		pgWriter: pgWriter,
 	}
+	go func() {
+		for ev := range q.ch {
+			q.writeEvent(ev)
+		}
+	}()
+	return q
 }
 
 func (q *asyncEventQueue) enqueue(ev securityEvent) {
