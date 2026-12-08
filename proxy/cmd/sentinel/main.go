@@ -983,11 +983,11 @@ func buildProxyHandler(
 				if !allowedByRedis {
 					stats.r429.Add(1)
 					stats.recordReason("rate_limit_exceeded")
-					if stats.eventQueue != nil { stats.eventQueue.enqueue(securityEvent{Timestamp: start.UTC().Format(time.RFC3339Nano), ClientIP: ip, Method: r.Method, Path: r.URL.Path, StatusCode: http.StatusTooManyRequests, RiskScore: computeEnsembleRisk(0.0, updatedRisk, true), Decision: "THROTTLE_429", Reason: "rate_limit_exceeded", LatencyMs: float64(time.Since(start).Microseconds()) / 1000.0}) }
 					if effRPM < rpm {
 						stats.recordReason("adaptive_rate_limit")
 					}
 					updatedRisk := rep.recordOutcome(ip, true, 0.20)
+					if stats.eventQueue != nil { stats.eventQueue.enqueue(securityEvent{Timestamp: start.UTC().Format(time.RFC3339Nano), ClientIP: ip, Method: r.Method, Path: r.URL.Path, StatusCode: http.StatusTooManyRequests, RiskScore: computeEnsembleRisk(0.0, updatedRisk, true), Decision: "THROTTLE_429", Reason: "rate_limit_exceeded", LatencyMs: float64(time.Since(start).Microseconds()) / 1000.0}) }
 					stats.recordRisk(computeEnsembleRisk(0.0, updatedRisk, true))
 					writeJSONError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Rate limit exceeded")
 					log.Printf("[PROXY] %s %s from %s -> status=429 eff_rpm=%d rep_risk=%.2f (%s)",
