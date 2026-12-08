@@ -23,7 +23,7 @@ Populate these tables from controlled benchmark runs (`direct backend` vs. `prox
 | :--- | :--- | :--- | :--- | :--- |
 | Direct Backend (`:8081`) | 2767.17 | 0.32 | 0.58 | 0.67 |
 | Proxy + Rules + Rate Limit | 1895.57 | 0.49 | 0.58 | 1.38 |
-| Proxy + Rules + Rate Limit + ML (`enforce`) | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
+| Proxy + Rules + Rate Limit + ML (`enforce`) | 57.66 | 14.84 | 26.03 | 75.71 |
 
 | Model Version | Algorithm | Precision | Recall | F1 Score | False Positive Rate |
 | :--- | :--- | :--- | :--- | :--- | :--- |
