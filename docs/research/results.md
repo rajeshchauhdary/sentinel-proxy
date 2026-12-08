@@ -21,10 +21,10 @@ Populate these tables from controlled benchmark runs (`direct backend` vs. `prox
 
 | Configuration | Throughput (req/s) | p50 Latency (ms) | p95 Latency (ms) | p99 Latency (ms) |
 | :--- | :--- | :--- | :--- | :--- |
-| Direct Backend (`:8081`) | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
-| Proxy + Rules + Rate Limit | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
+| Direct Backend (`:8081`) | 2767.17 | 0.32 | 0.58 | 0.67 |
+| Proxy + Rules + Rate Limit | 1895.57 | 0.49 | 0.58 | 1.38 |
 | Proxy + Rules + Rate Limit + ML (`enforce`) | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
 
 | Model Version | Algorithm | Precision | Recall | F1 Score | False Positive Rate |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `isoforest-v1` | Isolation Forest (`contamination=0.2`) | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
+| `isoforest-v1` | Isolation Forest (`contamination=0.2`, holdout n=15) | 0.0000 | 0.0000 | 0.0000 | 1.0000 |

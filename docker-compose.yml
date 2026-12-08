@@ -1,0 +1,79 @@
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: sentinel
+      POSTGRES_USER: sentinel
+      POSTGRES_PASSWORD: sentinel_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sentinel -d sentinel"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  backend:
+    image: golang:1.23-alpine
+    working_dir: /app/proxy
+    command: go run ./cmd/backend
+    ports:
+      - "8081:8081"
+
+  proxy:
+    image: golang:1.23-alpine
+    working_dir: /app/proxy
+    environment:
+      LISTEN_ADDR: ":8080"
+      BACKEND_URLS: "http://backend:8081"
+      RATE_LIMIT_RPM: "120"
+      RATE_LIMIT_BURST: "60"
+      ML_SERVICE_URL: "http://ml-scorer:8002"
+      ML_MODE: "monitor"
+      ML_TIMEOUT_MS: "3000"
+      SECURITY_EVENT_LOG_PATH: "/tmp/sentinel_events.jsonl"
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./:/app
+    depends_on:
+      - backend
+      - redis
+
+  ml-scorer:
+    image: python:3.12-slim
+    working_dir: /app
+    command: >
+      sh -c "pip install --no-cache-dir -q numpy scikit-learn joblib &&
+             python3 ml/scorer_service.py --host 0.0.0.0 --port 8002 --model ml/models/isolation_forest.joblib --version isoforest-v1"
+    ports:
+      - "8002:8002"
+    volumes:
+      - ./:/app
+
+  control-plane:
+    image: python:3.12-slim
+    working_dir: /app
+    environment:
+      PROXY_STATS_URL: "http://proxy:8080/_sentinel/stats"
+      SECURITY_EVENT_LOG_PATH: "/tmp/sentinel_events.jsonl"
+      ML_REGISTRY_PATH: "/app/ml/models/registry.json"
+    command: python3 control-plane/server.py --host 0.0.0.0 --port 8090
+    ports:
+      - "8090:8090"
+    volumes:
+      - ./:/app
+    depends_on:
+      - proxy
