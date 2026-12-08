@@ -730,6 +730,17 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
+	redisStatus := "disabled"
+	if redis != nil {
+		redisStatus = "enabled"
+	}
+	mlStatus := "disabled"
+	if ml != nil {
+		mlStatus = "enabled"
+	}
+	log.Printf("SentinelProxy config: redis=%s ml=%s ml_mode=%s ml_threshold=%.2f ml_timeout_ms=%d",
+		redisStatus, mlStatus, mlMode, mlThreshold, mlTimeoutMs)
+
 	go func() {
 		log.Printf("SentinelProxy running on http://localhost%s -> backends=%s (rpm=%d, burst=%d, max_body=%dB, blocked_ips=%d)",
 			listenAddr, backendList, rpm, burst, maxBodyBytes, len(blocklist.blocked))
