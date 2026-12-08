@@ -1224,6 +1224,19 @@ func buildProxyHandler(
 		if isBlockedPath(r.URL.Path) || hasThreatPattern(r) || hasBlockedUserAgent(r) {
 			stats.b403.Add(1)
 			stats.recordReason("security_policy")
+			if stats.eventQueue != nil {
+				stats.eventQueue.enqueue(securityEvent{
+					Timestamp:  start.UTC().Format(time.RFC3339Nano),
+					ClientIP:   ip,
+					Method:     r.Method,
+					Path:       r.URL.Path,
+					StatusCode: http.StatusForbidden,
+					RiskScore:  0.85,
+					Decision:   "BLOCK_403",
+					Reason:     "security_policy",
+					LatencyMs:  float64(time.Since(start).Microseconds()) / 1000.0,
+				})
+			}
 			writeJSONError(w, http.StatusForbidden, "request_blocked", "Request blocked by security policy")
 			log.Printf("[PROXY] %s %s from %s -> status=403 (%s)",
 				r.Method, r.URL.Path, ip, time.Since(start))
