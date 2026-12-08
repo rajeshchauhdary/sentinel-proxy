@@ -848,3 +848,39 @@ func TestDecisionReasonsAndMLBehavioralPayload(t *testing.T) {
 		t.Errorf("expected ml_anomaly_enforce >= 1, got %v", reasons)
 	}
 }
+
+func TestAsyncEventQueueWritesJSONL(t *testing.T) {
+	dir := t.TempDir()
+	logPath := dir + "/events.jsonl"
+
+	q := newAsyncEventQueue(16, logPath, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q.start(ctx)
+
+	q.enqueue(securityEvent{
+		Timestamp:  "2026-12-08T06:20:00Z",
+		ClientIP:   "127.0.0.1",
+		Method:     "GET",
+		Path:       "/.env",
+		StatusCode: 403,
+		RiskScore:  0.85,
+		Decision:   "BLOCK_403",
+		Reason:     "security_policy",
+		LatencyMs:  0.12,
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(logPath)
+		if err == nil && len(data) > 0 {
+			if !strings.Contains(string(data), `/.env`) {
+				t.Fatalf("unexpected jsonl content: %s", string(data))
+			}
+			cancel()
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for events jsonl at %s", logPath)
+}
