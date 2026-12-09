@@ -1,69 +1,62 @@
 # SentinelProxy
 
-> **Intelligent Layer-7 Reverse Proxy with Behavioral Analytics and Adaptive Traffic Filtering**
+**An open-source Layer-7 HTTP reverse proxy with rule checks, rate limiting, client risk scoring, ML anomaly detection, and a live control dashboard.**
 
-SentinelProxy is an educational and production-inspired Layer-7 application security gateway. It inspects incoming HTTP traffic using deterministic rules, token-bucket rate limiting, client reputation tracking, and local machine learning anomaly detection before routing requests to upstream backends.
-
----
-
-## Current Status: Core Proxy & Security Controls Active
-- [x] Repository architecture & scaffolding initialized
-- [x] Upstream demo backend service
-- [x] Core Go reverse proxy implementation
-- [x] Reverse proxying, forwarded headers (`X-Forwarded-For`, `X-Real-IP`), and security response headers
-- [x] Per-IP token-bucket rate limiting (`429`) and env-var configuration (`LISTEN_ADDR`, `BACKEND_URL`, `BACKEND_URLS`, `RATE_LIMIT_RPM`, `RATE_LIMIT_BURST`, `MAX_BODY_BYTES`, `HEALTH_CHECK_INTERVAL_SEC`, `BLOCKED_IPS`)
-- [x] HTTP method allowlist (`405`), sensitive path/IP/scanner User-Agent/query & traversal threat blocking (`403`), and request body size cap (`413`)
-- [x] Active `/health` backend checks with automatic failover (`503`), structured JSON error responses, `/_sentinel/stats` metrics, timeouts, graceful shutdown, and unit tests
+SentinelProxy sits in front of your web or API backend. Instead of blindly forwarding every request, it checks each request for risky patterns or burst abuse, calculates a risk score, logs security events, and lets you watch everything live in a web dashboard.
 
 ---
 
-## Build, Run & Test
+## How It Works in Plain English
 
-From `proxy/`:
-
-cd proxy
-go build -o ../bin/sentinel ./cmd/sentinel
-../bin/sentinel
-
----
-
-## Redis & ML Anomaly Scoring
-
-`SentinelProxy` supports optional Redis-backed dynamic IP blocking (`sentinel:blocked_ip:<ip>`) and distributed rate limiting (`sentinel:rate:<ip>`), plus optional ML request anomaly scoring in `monitor` (shadow/log) or `enforce` (block with `403`) mode. Both integrations fail open if Redis or the ML service is unreachable or exceeds its timeout.
-
-### Environment Variables
-
-- `REDIS_URL` — Redis connection URL (e.g., `redis://127.0.0.1:6379/0`); empty disables Redis.
-- `ML_SERVICE_URL` — Base URL for the `/score` endpoint (e.g., `[http://127.0.0.1:8002](http://127.0.0.1:8002)`); empty disables ML scoring.
-- `ML_SERVICE_TIMEOUT_MS` — Request timeout in milliseconds for `/score` (default: `150`).
-- `ML_MODE` — `monitor` (log anomalies and allow traffic) or `enforce` (block anomalies with `403`, default: `monitor`).
-- `ML_ANOMALY_THRESHOLD` — Score threshold at or above which a request is treated as anomalous (default: `0.8`).
-
-### Running the Mock ML Scorer
-
-python3 ml/mock_scorer.py
-
-### `/_sentinel/stats` Counters
-
-In addition to request, status, and healthy backend metrics, `GET /_sentinel/stats` includes:
-
-- `ml_anomalies_monitored`
-- `ml_anomalies_blocked`
-- `ml_errors`
-- `redis_fallbacks`
+1. **A client sends an HTTP request** (for example, `GET /health` or `POST /login`) to SentinelProxy (`:8080`).
+2. **The Go proxy inspects the request** using deterministic rules (such as blocking sensitive paths like `/.env`), token-bucket rate limiting (`429` when too many requests arrive too fast), client reputation/risk tracking, and optional local ML anomaly scoring (`isoforest-v1`).
+3. **A decision is made**:
+   - **Allow (`200` / backend status):** Safe enough to forward to the upstream backend (`:8081`).
+   - **Rate Limit / Throttle (`429`):** Too many requests in a short window.
+   - **Block (`403`):** Matched a security rule or blocked path/pattern.
+4. **Events & stats are recorded** to JSONL (and PostgreSQL when configured).
+5. **The Control Plane (`:8090`) and Dashboard (`:3000`)** read those stats, events, policies, and model info so you can see live traffic, inspect why a request was flagged, view client risk, check incidents, and toggle policies.
 
 ---
 
-## Quick Local Verification
+## Main Parts of the Project
 
-1. Start the mock ML scorer:
-python3 ml/mock_scorer.py
+* `proxy/` — The Go reverse proxy (`cmd/sentinel`) and demo backend (`cmd/backend`).
+* `control-plane/` — Python HTTP API (`server.py`) serving summary stats, live events, clients, incidents, policies, model registry info, audit logs, and Prometheus-style metrics.
+* `dashboard/` — Next.js + TypeScript web UI (`http://localhost:3000`) for monitoring and policy toggles.
+* `ml/` — Isolation Forest training/scoring scripts and model artifacts (`ml/models/registry.json`).
+* `simulator/` — Controlled local traffic generator (`simulator/simulate.py`) for testing `normal`, `bot`, `login-abuse`, `flood`, and `mixed` traffic.
+* `database/` — SQL schema, migrations (`database/migrations/001_full_schema.sql`), and seed defaults (`database/seeds/001_defaults.sql`).
+* `docs/` — Plain-English guides for architecture, API endpoints, ML scoring, and research notes.
 
-2. Build and run the proxy with ML scoring enabled:
-cd proxy
-go build -o ../bin/sentinel ./cmd/sentinel
-ML_SERVICE_URL=[http://127.0.0.1:8002](http://127.0.0.1:8002) ML_MODE=enforce ../bin/sentinel
+---
 
-3. Verify `/_sentinel/stats` and blocked/rate-limited responses:
-curl -s [http://127.0.0.1:8080/_sentinel/stats](http://127.0.0.1:8080/_sentinel/stats)
-curl -i -s "[http://127.0.0.1:8080/search?q=%3Cscript%3Ealert(1)%3C/script%3E](http://127.0.0.1:8080/search?q=%3Cscript%3Ealert(1)%3C/script%3E)" | head -n 5
+## What the Dashboard Shows (Simple Guide)
+
+* **Top Cards:** Total requests seen, blocked (`403`) requests, rate-limited (`429`) requests, and average risk score (`0.000` to `1.000`, where higher means riskier).
+* **Policies:** Rules/controls you can toggle **Enabled / Disabled** (such as rate limiting, ML anomaly detection, and scanner/path guard).
+* **ML Model Registry:** Shows the active model version (`isoforest-v1`), training row count, and evaluation metrics.
+* **Recent Security Events:** Live table of flagged/blocked/throttled events. Click any row to see full event details.
+* **Tabs (`OVERVIEW`, `CLIENTS`, `INCIDENTS`, `AUDIT`):** Switch between main monitoring, per-client risk/event summaries, grouped incidents, and admin change history.
+
+---
+
+## Real Problems We Hit & How We Fixed Them
+
+* **Running `go run` from the wrong folder:** `go.mod` is inside `proxy/`, not the repository root—running `go run` from `proxy/` (or building into `bin/sentinel`) avoids module lookup errors.
+* **Graceful fallback when optional services aren't running:** If Redis or the ML scorer isn't running or times out, the proxy fails open safely instead of taking down normal traffic.
+* **Keeping live telemetry flowing cleanly:** Pointing the proxy's `SECURITY_EVENT_LOG_PATH` to a shared `.jsonl` file and `PROXY_STATS_URL` to `http://127.0.0.1:8080/_sentinel/stats` lets the control plane and dashboard update automatically without page reloads.
+
+---
+
+## Honest Scope & Limitations
+
+SentinelProxy focuses on **Layer-7 (HTTP application-layer)** traffic inspection, rate limiting, and anomaly scoring in a controlled environment. It does **not** replace upstream network/volumetric DDoS protection or guarantee 100% detection without false positives or false negatives.
+
+---
+
+## More Documentation
+
+* [Architecture & Troubleshooting Guide](docs/architecture/overview.md)
+* [Control-Plane API Reference](docs/api/endpoints.md)
+* [ML Anomaly Scoring](docs/ml/scoring.md)
