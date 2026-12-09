@@ -61,6 +61,21 @@ interface ClientProfile {
   status: string;
 }
 
+interface EndpointStat {
+  endpoint: string;
+  requests: number;
+  blocked_count: number;
+  throttled_count: number;
+  avg_risk_score: number;
+  avg_latency_ms: number;
+  risk_level: string;
+}
+
+interface BackendHealthItem {
+  url: string;
+  healthy: boolean;
+}
+
 interface IncidentRecord {
   id: string;
   endpoint: string;
@@ -92,17 +107,21 @@ export default function DashboardPage() {
   const [policies, setPolicies] = useState<PolicyItem[]>([]);
   const [models, setModels] = useState<ModelRegistry>({ active_version: "none", models: [] });
   const [clients, setClients] = useState<ClientProfile[]>([]);
+  const [endpoints, setEndpoints] = useState<EndpointStat[]>([]);
+  const [backends, setBackends] = useState<BackendHealthItem[]>([]);
   const [incidents, setIncidents] = useState<IncidentRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>([]);
 
   async function refreshAll() {
     try {
-      const [sRes, eRes, pRes, mRes, cRes, iRes, aRes] = await Promise.all([
+      const [sRes, eRes, pRes, mRes, cRes, epRes, bRes, iRes, aRes] = await Promise.all([
         fetch(`${API_BASE}/api/traffic/summary`),
         fetch(`${API_BASE}/api/security/events`),
         fetch(`${API_BASE}/api/policies`),
         fetch(`${API_BASE}/api/models`),
         fetch(`${API_BASE}/api/clients`),
+        fetch(`${API_BASE}/api/endpoints`),
+        fetch(`${API_BASE}/api/backends`),
         fetch(`${API_BASE}/api/security/incidents`),
         fetch(`${API_BASE}/api/audit`),
       ]);
@@ -119,6 +138,14 @@ export default function DashboardPage() {
       if (cRes.ok) {
         const cData = await cRes.json();
         setClients(cData.clients || []);
+      }
+      if (epRes.ok) {
+        const epData = await epRes.json();
+        setEndpoints(epData.endpoints || []);
+      }
+      if (bRes.ok) {
+        const bData = await bRes.json();
+        setBackends(bData.backends || []);
       }
       if (iRes.ok) {
         const iData = await iRes.json();
@@ -236,6 +263,56 @@ export default function DashboardPage() {
                   </button>
                 </div>
               ))}
+            </div>
+          </section>
+
+          <section style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 16, marginBottom: 24 }}>
+            <div style={{ background: "#141c33", padding: 16, borderRadius: 8 }}>
+              <h2 style={{ marginTop: 0, fontSize: 18 }}>Endpoint Analytics</h2>
+              {endpoints.length === 0 ? (
+                <div style={{ opacity: 0.8 }}>No endpoint telemetry recorded yet.</div>
+              ) : (
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                  <thead>
+                    <tr style={{ textAlign: "left", borderBottom: "1px solid #243052" }}>
+                      <th>Endpoint</th>
+                      <th>Risk</th>
+                      <th>Events</th>
+                      <th>403s</th>
+                      <th>429s</th>
+                      <th>Avg Risk</th>
+                      <th>Avg ms</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {endpoints.map((ep) => (
+                      <tr key={ep.endpoint} style={{ borderBottom: "1px solid #1d2744" }}>
+                        <td>{ep.endpoint}</td>
+                        <td>{ep.risk_level}</td>
+                        <td>{ep.requests}</td>
+                        <td>{ep.blocked_count}</td>
+                        <td>{ep.throttled_count}</td>
+                        <td>{ep.avg_risk_score}</td>
+                        <td>{ep.avg_latency_ms}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            <div style={{ background: "#141c33", padding: 16, borderRadius: 8 }}>
+              <h2 style={{ marginTop: 0, fontSize: 18 }}>Backend Health</h2>
+              {backends.length === 0 ? (
+                <div style={{ opacity: 0.8 }}>No backends reported yet.</div>
+              ) : (
+                backends.map((b) => (
+                  <div key={b.url} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 0", borderBottom: "1px solid #243052", fontSize: 13 }}>
+                    <code>{b.url}</code>
+                    <strong>{b.healthy ? "HEALTHY" : "UNHEALTHY"}</strong>
+                  </div>
+                ))
+              )}
             </div>
           </section>
 
