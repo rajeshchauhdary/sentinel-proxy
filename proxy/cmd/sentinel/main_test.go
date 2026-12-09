@@ -1,16 +1,16 @@
 package main
 
 import (
-	"os"
-	"context"
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -885,4 +885,163 @@ func TestAsyncEventQueueWritesJSONL(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for events jsonl at %s", logPath)
+}
+
+func TestLoadAndValidateConfigDefaultsAndErrors(t *testing.T) {
+	t.Setenv("LISTEN_ADDR", "")
+	t.Setenv("RATE_LIMIT_RPM", "")
+	t.Setenv("RATE_LIMIT_BURST", "")
+	t.Setenv("MAX_BODY_BYTES", "")
+	t.Setenv("HEALTH_CHECK_INTERVAL_SEC", "")
+	t.Setenv("ML_SERVICE_TIMEOUT_MS", "")
+	t.Setenv("ML_ANOMALY_THRESHOLD", "")
+	t.Setenv("ML_MODE", "")
+
+	cfg, err := loadAndValidateConfig()
+	if err != nil {
+		t.Fatalf("expected valid default config, got error: %v", err)
+	}
+	if cfg.ListenAddr != ":8080" || cfg.RPM != 10 || cfg.Burst != 5 || cfg.MLMode != "monitor" {
+		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+
+	invalidCases := []struct {
+		key string
+		val string
+	}{
+		{"LISTEN_ADDR", "not-a-valid-addr"},
+		{"RATE_LIMIT_RPM", "0"},
+		{"RATE_LIMIT_BURST", "-2"},
+		{"MAX_BODY_BYTES", "abc"},
+		{"HEALTH_CHECK_INTERVAL_SEC", "0"},
+		{"ML_SERVICE_TIMEOUT_MS", "-10"},
+		{"ML_ANOMALY_THRESHOLD", "1.5"},
+		{"ML_MODE", "invalid_mode"},
+	}
+
+	for _, tc := range invalidCases {
+		t.Setenv(tc.key, tc.val)
+		if _, err := loadAndValidateConfig(); err == nil {
+			t.Fatalf("expected error for %s=%q, got nil", tc.key, tc.val)
+		}
+		t.Setenv(tc.key, "")
+	}
+}
+
+func TestEvaluatePolicyDecisionPrecedenceAndReasons(t *testing.T) {
+	allow := newIPAllowlist("10.99.0.1")
+	block := newIPBlocklist("10.99.0.2")
+
+	reqBlockedPath, _ := http.NewRequest(http.MethodGet, "http://proxy/.env", nil)
+	decAllow := evaluatePolicyDecision("10.99.0.1", reqBlockedPath, allow, block, nil, false, true, 0.95, 0.9)
+	if decAllow.Action != "ALLOW" || decAllow.RiskScore != 0.0 || decAllow.MatchedRules[0] != "explicit_allowlist" {
+		t.Fatalf("expected allowlist to win with ALLOW, got %+v", decAllow)
+	}
+
+	decBlock := evaluatePolicyDecision("10.99.0.2", reqBlockedPath, allow, block, nil, false, false, 0.0, 0.0)
+	if decBlock.Action != "BLOCK" || len(decBlock.MatchedRules) < 2 {
+		t.Fatalf("expected BLOCK with ip_blocklist and blocked_path, got %+v", decBlock)
+	}
+
+	reqNormal, _ := http.NewRequest(http.MethodGet, "http://proxy/health", nil)
+	decThrottle := evaluatePolicyDecision("10.99.0.3", reqNormal, allow, block, nil, false, false, 0.0, 0.2)
+	if decThrottle.Action != "THROTTLE" || decThrottle.Reasons[0] != "rate_limit_exceeded" {
+		t.Fatalf("expected THROTTLE on rate limit exceedance, got %+v", decThrottle)
+	}
+
+	decMLBlock := evaluatePolicyDecision("10.99.0.4", reqNormal, allow, block, nil, true, true, 0.91, 0.1)
+	if decMLBlock.Action != "BLOCK" || decMLBlock.Reasons[0] != "ml_anomaly" {
+		t.Fatalf("expected BLOCK on ML anomaly enforcement, got %+v", decMLBlock)
+	}
+}
+
+func TestReputationStatesAndAdaptiveRPM(t *testing.T) {
+	rt := newReputationTracker()
+	if got := rt.reputationStateFor("10.50.0.1"); got != reputationNormal {
+		t.Fatalf("expected NORMAL for unknown IP, got %s", got)
+	}
+
+	rt.recordOutcome("10.50.0.1", true, 0.30)
+	if got := rt.reputationStateFor("10.50.0.1"); got != reputationSuspicious {
+		t.Fatalf("expected SUSPICIOUS after 0.30 penalty, got %s", got)
+	}
+	if eff := rt.adaptiveRPM("10.50.0.1", 60); eff >= 60 || eff < 1 {
+		t.Fatalf("expected throttled adaptive RPM below 60, got %d", eff)
+	}
+
+	rt.recordOutcome("10.50.0.1", true, 0.65)
+	if got := rt.reputationStateFor("10.50.0.1"); got != reputationBlocked {
+		t.Fatalf("expected BLOCKED at high risk, got %s", got)
+	}
+}
+
+func TestPersistenceResilienceWhenPGUnreachable(t *testing.T) {
+	logFile := t.TempDir() + "/resilient_events.jsonl"
+	pgWriter := newPGLiveWriter("postgres://sentinel:secret@127.0.0.1:59999/sentinel_db?sslmode=disable")
+	q := newAsyncEventQueue(64, logFile, pgWriter)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	q.start(ctx)
+
+	q.enqueue(securityEvent{
+		Timestamp:  time.Now().UTC().Format(time.RFC3339Nano),
+		ClientIP:   "198.51.100.77",
+		Method:     http.MethodGet,
+		Path:       "/api/test",
+		StatusCode: http.StatusOK,
+		RiskScore:  0.05,
+		Decision:   "ALLOW_200",
+		Reason:     "default_allow",
+		LatencyMs:  1.25,
+	})
+
+	time.Sleep(80 * time.Millisecond)
+	cancel()
+	time.Sleep(50 * time.Millisecond)
+
+	data, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("failed reading fallback event log: %v", err)
+	}
+	if !strings.Contains(string(data), "198.51.100.77") {
+		t.Fatalf("expected event to persist in fallback log despite unreachable PG, got: %s", string(data))
+	}
+}
+
+func TestControlPlaneHealthAndAuthGuard(t *testing.T) {
+	stats := &statsTracker{}
+	pool, err := newBackendPool("http://127.0.0.1:18081", stats)
+	if err != nil {
+		t.Fatalf("newBackendPool failed: %v", err)
+	}
+	for _, b := range pool.backends {
+		b.healthy.Store(true)
+	}
+	handler := buildProxyHandler(pool, newRateLimiter(10, 5), stats, newIPBlocklist(""), nil, nil, 10, 1048576)
+
+	reqHealth, _ := http.NewRequest(http.MethodGet, "http://proxy/_sentinel/health", nil)
+	recHealth := httptest.NewRecorder()
+	handler.ServeHTTP(recHealth, reqHealth)
+	if recHealth.Code != http.StatusOK || !strings.Contains(recHealth.Body.String(), `"healthy_backends":1`) {
+		t.Fatalf("unexpected /_sentinel/health response: code=%d body=%s", recHealth.Code, recHealth.Body.String())
+	}
+	if stats.total.Load() != 0 {
+		t.Fatalf("expected /_sentinel/health not to increment stats.total, got %d", stats.total.Load())
+	}
+
+	t.Setenv("CONTROL_PLANE_TOKEN", "secret-cp-token")
+	reqUnauth, _ := http.NewRequest(http.MethodGet, "http://proxy/_sentinel/config", nil)
+	recUnauth := httptest.NewRecorder()
+	handler.ServeHTTP(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", recUnauth.Code)
+	}
+
+	reqAuth, _ := http.NewRequest(http.MethodGet, "http://proxy/_sentinel/config", nil)
+	reqAuth.Header.Set("Authorization", "Bearer secret-cp-token")
+	recAuth := httptest.NewRecorder()
+	handler.ServeHTTP(recAuth, reqAuth)
+	if recAuth.Code != http.StatusOK || !strings.Contains(recAuth.Body.String(), `"auth_required":true`) {
+		t.Fatalf("expected 200 with valid bearer token, got code=%d body=%s", recAuth.Code, recAuth.Body.String())
+	}
 }

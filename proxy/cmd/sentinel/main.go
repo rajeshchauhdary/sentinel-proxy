@@ -2,14 +2,15 @@ package main
 
 import (
 	"context"
+	"crypto/md5"
+	"crypto/subtle"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"math"
 	"net"
-	"fmt"
-	"encoding/binary"
-	"crypto/md5"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -426,6 +427,49 @@ func (rt *reputationTracker) recordOutcome(ip string, penalized bool, delta floa
 	return cb.riskScore
 }
 
+type reputationState string
+
+const (
+	reputationTrusted     reputationState = "TRUSTED"
+	reputationNormal      reputationState = "NORMAL"
+	reputationSuspicious  reputationState = "SUSPICIOUS"
+	reputationThrottled   reputationState = "THROTTLED"
+	reputationQuarantined reputationState = "QUARANTINED"
+	reputationBlocked     reputationState = "BLOCKED"
+)
+
+func classifyReputationState(riskScore float64, violations int) reputationState {
+	if riskScore >= 0.90 || violations >= 10 {
+		return reputationBlocked
+	}
+	if riskScore >= 0.75 || violations >= 6 {
+		return reputationQuarantined
+	}
+	if riskScore >= 0.50 || violations >= 3 {
+		return reputationThrottled
+	}
+	if riskScore >= 0.25 || violations >= 1 {
+		return reputationSuspicious
+	}
+	if riskScore == 0.0 && violations == 0 {
+		return reputationTrusted
+	}
+	return reputationNormal
+}
+
+func (rt *reputationTracker) reputationStateFor(ip string) reputationState {
+	if rt == nil {
+		return reputationNormal
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	cb, ok := rt.clients[ip]
+	if !ok {
+		return reputationNormal
+	}
+	return classifyReputationState(cb.riskScore, cb.violations)
+}
+
 func (rt *reputationTracker) adaptiveRPM(ip string, baseRPM int) int {
 	if baseRPM <= 1 {
 		return 1
@@ -839,9 +883,9 @@ type statsTracker struct {
 	mlErrors    atomic.Uint64
 	redisFB     atomic.Uint64
 
-	riskSum       atomic.Uint64
-	riskCount     atomic.Uint64
-	eventQueue    *asyncEventQueue
+	riskSum    atomic.Uint64
+	riskCount  atomic.Uint64
+	eventQueue *asyncEventQueue
 	reasonsMu  sync.Mutex
 	reasons    map[string]uint64
 }
@@ -1037,10 +1081,15 @@ func (s *statsTracker) snapshot(pool *backendPool) trafficStats {
 		MLAnomaliesBlocked: s.mlBlocked.Load(),
 		MLErrors:           s.mlErrors.Load(),
 		RedisFallbacks:     s.redisFB.Load(),
-		AvgRiskScore:      s.avgRisk(),
-		DroppedEvents:     func() uint64 { if s.eventQueue == nil { return 0 }; return s.eventQueue.dropped.Load() }(),
-		Reasons:           s.reasonsSnapshot(),
-		HealthyBackends:    pool.healthyURLs(),
+		AvgRiskScore:       s.avgRisk(),
+		DroppedEvents: func() uint64 {
+			if s.eventQueue == nil {
+				return 0
+			}
+			return s.eventQueue.dropped.Load()
+		}(),
+		Reasons:         s.reasonsSnapshot(),
+		HealthyBackends: pool.healthyURLs(),
 	}
 }
 
@@ -1180,6 +1229,283 @@ func getEnvInt64(key string, fallback int64) int64 {
 	return fallback
 }
 
+type proxyConfig struct {
+	ListenAddr           string
+	BackendList          string
+	RPM                  int
+	Burst                int
+	MaxBodyBytes         int64
+	HealthIntervalSec    int
+	BlockedIPs           string
+	MLServiceURL         string
+	MLTimeoutMs          int
+	MLMode               string
+	MLThreshold          float64
+	DatabaseURL          string
+	SecurityEventLogPath string
+}
+
+func parseStrictPositiveInt(key string, fallback int) (int, error) {
+	val, ok := os.LookupEnv(key)
+	if !ok || strings.TrimSpace(val) == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.Atoi(strings.TrimSpace(val))
+	if err != nil || parsed <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer, got %q", key, val)
+	}
+	return parsed, nil
+}
+
+func parseStrictPositiveInt64(key string, fallback int64) (int64, error) {
+	val, ok := os.LookupEnv(key)
+	if !ok || strings.TrimSpace(val) == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.ParseInt(strings.TrimSpace(val), 10, 64)
+	if err != nil || parsed <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer, got %q", key, val)
+	}
+	return parsed, nil
+}
+
+func parseStrictThreshold(key string, fallback float64) (float64, error) {
+	val, ok := os.LookupEnv(key)
+	if !ok || strings.TrimSpace(val) == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.ParseFloat(strings.TrimSpace(val), 64)
+	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < 0.0 || parsed > 1.0 {
+		return 0, fmt.Errorf("%s must be a number between 0.0 and 1.0, got %q", key, val)
+	}
+	return parsed, nil
+}
+
+func validateListenAddr(addr string) error {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
+		return errors.New("LISTEN_ADDR cannot be empty")
+	}
+	host, port, err := net.SplitHostPort(trimmed)
+	if err != nil {
+		return fmt.Errorf("LISTEN_ADDR %q must be host:port: %w", addr, err)
+	}
+	_ = host
+	p, err := strconv.Atoi(port)
+	if err != nil || p < 1 || p > 65535 {
+		return fmt.Errorf("LISTEN_ADDR port %q out of range (1-65535)", port)
+	}
+	return nil
+}
+
+func loadAndValidateConfig() (proxyConfig, error) {
+	listenAddr := strings.TrimSpace(getEnv("LISTEN_ADDR", ":8080"))
+	if err := validateListenAddr(listenAddr); err != nil {
+		return proxyConfig{}, err
+	}
+
+	defaultBackend := strings.TrimSpace(getEnv("BACKEND_URL", "http://localhost:8081"))
+	backendList := strings.TrimSpace(getEnv("BACKEND_URLS", defaultBackend))
+	if backendList == "" {
+		return proxyConfig{}, errors.New("BACKEND_URLS cannot be empty")
+	}
+
+	rpm, err := parseStrictPositiveInt("RATE_LIMIT_RPM", 10)
+	if err != nil {
+		return proxyConfig{}, err
+	}
+	burst, err := parseStrictPositiveInt("RATE_LIMIT_BURST", 5)
+	if err != nil {
+		return proxyConfig{}, err
+	}
+	maxBodyBytes, err := parseStrictPositiveInt64("MAX_BODY_BYTES", 1048576)
+	if err != nil {
+		return proxyConfig{}, err
+	}
+	healthIntervalSec, err := parseStrictPositiveInt("HEALTH_CHECK_INTERVAL_SEC", 5)
+	if err != nil {
+		return proxyConfig{}, err
+	}
+	mlTimeoutMs, err := parseStrictPositiveInt("ML_SERVICE_TIMEOUT_MS", 150)
+	if err != nil {
+		return proxyConfig{}, err
+	}
+	mlThreshold, err := parseStrictThreshold("ML_ANOMALY_THRESHOLD", 0.8)
+	if err != nil {
+		return proxyConfig{}, err
+	}
+
+	mlMode := strings.ToLower(strings.TrimSpace(getEnv("ML_MODE", "monitor")))
+	switch mlMode {
+	case "off", "monitor", "shadow", "enforce":
+	default:
+		return proxyConfig{}, fmt.Errorf("ML_MODE %q must be one of: off, monitor, shadow, enforce", mlMode)
+	}
+
+	return proxyConfig{
+		ListenAddr:           listenAddr,
+		BackendList:          backendList,
+		RPM:                  rpm,
+		Burst:                burst,
+		MaxBodyBytes:         maxBodyBytes,
+		HealthIntervalSec:    healthIntervalSec,
+		BlockedIPs:           getEnv("BLOCKED_IPS", ""),
+		MLServiceURL:         strings.TrimSpace(getEnv("ML_SERVICE_URL", "")),
+		MLTimeoutMs:          mlTimeoutMs,
+		MLMode:               mlMode,
+		MLThreshold:          mlThreshold,
+		DatabaseURL:          strings.TrimSpace(getEnv("DATABASE_URL", "")),
+		SecurityEventLogPath: strings.TrimSpace(getEnv("SECURITY_EVENT_LOG_PATH", "")),
+	}, nil
+}
+
+type policyDecision struct {
+	Action       string
+	RiskScore    float64
+	Reasons      []string
+	MatchedRules []string
+	ModelVersion string
+}
+
+type ipAllowlist struct {
+	allowed map[string]struct{}
+}
+
+func newIPAllowlist(csv string) *ipAllowlist {
+	set := make(map[string]struct{})
+	for _, item := range strings.Split(csv, ",") {
+		trimmed := strings.TrimSpace(item)
+		if trimmed != "" {
+			set[trimmed] = struct{}{}
+		}
+	}
+	return &ipAllowlist{allowed: set}
+}
+
+func (a *ipAllowlist) isAllowed(ip string) bool {
+	if a == nil || len(a.allowed) == 0 {
+		return false
+	}
+	_, ok := a.allowed[ip]
+	return ok
+}
+
+func evaluatePolicyDecision(
+	ip string,
+	r *http.Request,
+	allowlist *ipAllowlist,
+	blocklist *ipBlocklist,
+	redis *redisClient,
+	rateAllowed bool,
+	mlBlocked bool,
+	mlScore float64,
+	repRisk float64,
+) policyDecision {
+	if allowlist.isAllowed(ip) {
+		return policyDecision{
+			Action:       "ALLOW",
+			RiskScore:    0.0,
+			Reasons:      []string{"allowlist_match"},
+			MatchedRules: []string{"explicit_allowlist"},
+			ModelVersion: "none",
+		}
+	}
+
+	var matched []string
+	var reasons []string
+	risk := 0.0
+
+	if blocklist.isBlocked(ip) || redis.isIPBlocked(ip) {
+		matched = append(matched, "ip_blocklist")
+		reasons = append(reasons, "ip_blocklist")
+		if 0.90 > risk {
+			risk = 0.90
+		}
+	}
+	if isBlockedPath(r.URL.Path) {
+		matched = append(matched, "blocked_path")
+		reasons = append(reasons, "security_policy")
+		if 0.85 > risk {
+			risk = 0.85
+		}
+	}
+	if hasThreatPattern(r) {
+		matched = append(matched, "threat_query_pattern")
+		if len(reasons) == 0 || reasons[len(reasons)-1] != "security_policy" {
+			reasons = append(reasons, "security_policy")
+		}
+		if 0.85 > risk {
+			risk = 0.85
+		}
+	}
+	if hasBlockedUserAgent(r) {
+		matched = append(matched, "blocked_user_agent")
+		if len(reasons) == 0 || reasons[len(reasons)-1] != "security_policy" {
+			reasons = append(reasons, "security_policy")
+		}
+		if 0.80 > risk {
+			risk = 0.80
+		}
+	}
+	if len(matched) > 0 {
+		return policyDecision{
+			Action:       "BLOCK",
+			RiskScore:    risk,
+			Reasons:      reasons,
+			MatchedRules: matched,
+			ModelVersion: "rule-engine-v1",
+		}
+	}
+
+	if !rateAllowed {
+		rateRisk := computeEnsembleRisk(0.0, repRisk, true)
+		return policyDecision{
+			Action:       "THROTTLE",
+			RiskScore:    rateRisk,
+			Reasons:      []string{"rate_limit_exceeded"},
+			MatchedRules: []string{"rate_limit_policy"},
+			ModelVersion: "rate-limiter-v1",
+		}
+	}
+
+	if mlBlocked {
+		mlRisk := computeEnsembleRisk(mlScore, repRisk, false)
+		return policyDecision{
+			Action:       "BLOCK",
+			RiskScore:    mlRisk,
+			Reasons:      []string{"ml_anomaly"},
+			MatchedRules: []string{"ml_enforce_rule"},
+			ModelVersion: "isoforest-v1",
+		}
+	}
+
+	return policyDecision{
+		Action:       "ALLOW",
+		RiskScore:    computeEnsembleRisk(mlScore, repRisk, false),
+		Reasons:      []string{"default_allow"},
+		MatchedRules: []string{},
+		ModelVersion: "isoforest-v1",
+	}
+}
+
+func isAuthorizedControlPlane(r *http.Request) bool {
+	expected := strings.TrimSpace(os.Getenv("CONTROL_PLANE_TOKEN"))
+	if expected == "" {
+		return true
+	}
+	headerToken := strings.TrimSpace(r.Header.Get("X-Sentinel-Token"))
+	if headerToken == "" {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+			headerToken = strings.TrimSpace(auth[7:])
+		}
+	}
+	if headerToken == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(headerToken), []byte(expected)) == 1
+}
+
 func buildProxyHandler(
 	pool *backendPool,
 	limiter *rateLimiter,
@@ -1190,6 +1516,8 @@ func buildProxyHandler(
 	rpm int,
 	maxBodyBytes int64,
 ) http.Handler {
+	sharedRep := newReputationTracker()
+
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		ip := clientIP(r)
@@ -1200,6 +1528,46 @@ func buildProxyHandler(
 			_ = json.NewEncoder(w).Encode(stats.snapshot(pool))
 			log.Printf("[PROXY] %s %s from %s -> status=200 (%s)",
 				r.Method, r.URL.Path, ip, time.Since(start))
+			return
+		}
+
+		if r.URL.Path == "/_sentinel/health" && r.Method == http.MethodGet {
+			healthyCount := 0
+			totalCount := 0
+			if pool != nil {
+				totalCount = len(pool.backends)
+				for _, b := range pool.backends {
+					if b != nil && b.healthy.Load() {
+						healthyCount++
+					}
+				}
+			}
+			status := "ok"
+			if totalCount > 0 && healthyCount == 0 {
+				status = "degraded"
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":           status,
+				"healthy_backends": healthyCount,
+				"total_backends":   totalCount,
+			})
+			return
+		}
+
+		if r.URL.Path == "/_sentinel/config" && r.Method == http.MethodGet {
+			if !isAuthorizedControlPlane(r) {
+				writeJSONError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing control-plane token")
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"rpm":            rpm,
+				"max_body_bytes": maxBodyBytes,
+				"ml_mode":        strings.ToLower(strings.TrimSpace(getEnv("ML_MODE", "monitor"))),
+				"ml_threshold":   getEnvFloat("ML_ANOMALY_THRESHOLD", 0.8),
+				"auth_required":  strings.TrimSpace(os.Getenv("CONTROL_PLANE_TOKEN")) != "",
+			})
 			return
 		}
 
@@ -1245,48 +1613,51 @@ func buildProxyHandler(
 			return
 		}
 
-				rep := newReputationTracker()
-				_, _, _, priorRepRisk, _, _ := rep.observe(ip, r.URL.Path, start)
-				effRPM := rep.adaptiveRPM(ip, rpm)
+		_, _, _, priorRepRisk, _, _ := sharedRep.observe(ip, r.URL.Path, start)
+		effRPM := sharedRep.adaptiveRPM(ip, rpm)
 
-				allowedByRedis, redisUsed := redis.allowRate(ip, effRPM)
-				if !redisUsed {
-					if redis != nil {
-						stats.redisFB.Add(1)
-					}
-					allowedByRedis = limiter.allow(ip)
-				}
-				if !allowedByRedis {
-					stats.r429.Add(1)
-					stats.recordReason("rate_limit_exceeded")
-					if effRPM < rpm {
-						stats.recordReason("adaptive_rate_limit")
-					}
-					updatedRisk := rep.recordOutcome(ip, true, 0.20)
-					if stats.eventQueue != nil { stats.eventQueue.enqueue(securityEvent{Timestamp: start.UTC().Format(time.RFC3339Nano), ClientIP: ip, Method: r.Method, Path: r.URL.Path, StatusCode: http.StatusTooManyRequests, RiskScore: computeEnsembleRisk(0.0, updatedRisk, true), Decision: "THROTTLE_429", Reason: "rate_limit_exceeded", LatencyMs: float64(time.Since(start).Microseconds()) / 1000.0}) }
-					stats.recordRisk(computeEnsembleRisk(0.0, updatedRisk, true))
-					writeJSONError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Rate limit exceeded")
-					log.Printf("[PROXY] %s %s from %s -> status=429 eff_rpm=%d rep_risk=%.2f (%s)",
-						r.Method, r.URL.Path, ip, effRPM, updatedRisk, time.Since(start))
-					return
-				}
+		allowedByRedis, redisUsed := redis.allowRate(ip, effRPM)
+		if !redisUsed {
+			if redis != nil {
+				stats.redisFB.Add(1)
+			}
+			allowedByRedis = limiter.allow(ip)
+		}
+		if !allowedByRedis {
+			stats.r429.Add(1)
+			stats.recordReason("rate_limit_exceeded")
+			if effRPM < rpm {
+				stats.recordReason("adaptive_rate_limit")
+			}
+			updatedRisk := sharedRep.recordOutcome(ip, true, 0.20)
+			if stats.eventQueue != nil {
+				stats.eventQueue.enqueue(securityEvent{Timestamp: start.UTC().Format(time.RFC3339Nano), ClientIP: ip, Method: r.Method, Path: r.URL.Path, StatusCode: http.StatusTooManyRequests, RiskScore: computeEnsembleRisk(0.0, updatedRisk, true), Decision: "THROTTLE_429", Reason: "rate_limit_exceeded", LatencyMs: float64(time.Since(start).Microseconds()) / 1000.0})
+			}
+			stats.recordRisk(computeEnsembleRisk(0.0, updatedRisk, true))
+			writeJSONError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Rate limit exceeded")
+			log.Printf("[PROXY] %s %s from %s -> status=429 eff_rpm=%d rep_risk=%.2f (%s)",
+				r.Method, r.URL.Path, ip, effRPM, updatedRisk, time.Since(start))
+			return
+		}
 
-				mlBlocked, score := ml.evaluate(r, ip, stats)
-				ensembleRisk := computeEnsembleRisk(score, priorRepRisk, false)
-				stats.recordRisk(ensembleRisk)
-				if score >= 0.75 {
-					rep.recordOutcome(ip, true, 0.15)
-				} else {
-					rep.recordOutcome(ip, false, 0.03)
-				}
-				if mlBlocked {
-					stats.b403.Add(1)
-					if stats.eventQueue != nil { stats.eventQueue.enqueue(securityEvent{Timestamp: start.UTC().Format(time.RFC3339Nano), ClientIP: ip, Method: r.Method, Path: r.URL.Path, StatusCode: http.StatusForbidden, RiskScore: ensembleRisk, MLScore: score, Decision: "BLOCK_403", Reason: "ml_anomaly_enforce", LatencyMs: float64(time.Since(start).Microseconds()) / 1000.0}) }
-					writeJSONError(w, http.StatusForbidden, "anomaly_detected", "Request flagged as anomalous by ML scoring")
-					log.Printf("[PROXY] %s %s from %s -> status=403 ml_score=%.3f risk=%.3f (%s)",
-						r.Method, r.URL.Path, ip, score, ensembleRisk, time.Since(start))
-					return
-				}
+		mlBlocked, score := ml.evaluate(r, ip, stats)
+		ensembleRisk := computeEnsembleRisk(score, priorRepRisk, false)
+		stats.recordRisk(ensembleRisk)
+		if score >= 0.75 {
+			sharedRep.recordOutcome(ip, true, 0.15)
+		} else {
+			sharedRep.recordOutcome(ip, false, 0.03)
+		}
+		if mlBlocked {
+			stats.b403.Add(1)
+			if stats.eventQueue != nil {
+				stats.eventQueue.enqueue(securityEvent{Timestamp: start.UTC().Format(time.RFC3339Nano), ClientIP: ip, Method: r.Method, Path: r.URL.Path, StatusCode: http.StatusForbidden, RiskScore: ensembleRisk, MLScore: score, Decision: "BLOCK_403", Reason: "ml_anomaly_enforce", LatencyMs: float64(time.Since(start).Microseconds()) / 1000.0})
+			}
+			writeJSONError(w, http.StatusForbidden, "anomaly_detected", "Request flagged as anomalous by ML scoring")
+			log.Printf("[PROXY] %s %s from %s -> status=403 ml_score=%.3f risk=%.3f (%s)",
+				r.Method, r.URL.Path, ip, score, ensembleRisk, time.Since(start))
+			return
+		}
 
 		targetNode := pool.nextHealthy()
 		if targetNode == nil {
@@ -1313,22 +1684,28 @@ func buildProxyHandler(
 }
 
 func main() {
-	listenAddr := getEnv("LISTEN_ADDR", ":8080")
-	defaultBackend := getEnv("BACKEND_URL", "http://localhost:8081")
-	backendList := getEnv("BACKEND_URLS", defaultBackend)
-	rpm := getEnvInt("RATE_LIMIT_RPM", 10)
-	burst := getEnvInt("RATE_LIMIT_BURST", 5)
-	maxBodyBytes := getEnvInt64("MAX_BODY_BYTES", 1048576)
-	healthIntervalSec := getEnvInt("HEALTH_CHECK_INTERVAL_SEC", 5)
-	blocklist := newIPBlocklist(getEnv("BLOCKED_IPS", ""))
+	cfg, err := loadAndValidateConfig()
+	if err != nil {
+		log.Fatalf("Invalid configuration: %v", err)
+	}
+	listenAddr := cfg.ListenAddr
+	backendList := cfg.BackendList
+	rpm := cfg.RPM
+	burst := cfg.Burst
+	maxBodyBytes := cfg.MaxBodyBytes
+	healthIntervalSec := cfg.HealthIntervalSec
+	blocklist := newIPBlocklist(cfg.BlockedIPs)
 	redis := newRedisClient(getEnv("REDIS_URL", ""), 150*time.Millisecond)
-	mlTimeoutMs := getEnvInt("ML_SERVICE_TIMEOUT_MS", 150)
-	mlMode := getEnv("ML_MODE", "monitor")
-	mlThreshold := getEnvFloat("ML_ANOMALY_THRESHOLD", 0.8)
-	ml := newMLScorer(getEnv("ML_SERVICE_URL", ""), time.Duration(mlTimeoutMs)*time.Millisecond, mlMode, mlThreshold)
+	mlTimeoutMs := cfg.MLTimeoutMs
+	mlMode := cfg.MLMode
+	mlThreshold := cfg.MLThreshold
+	var ml *mlScorer
+	if mlMode != "off" {
+		ml = newMLScorer(cfg.MLServiceURL, time.Duration(mlTimeoutMs)*time.Millisecond, mlMode, mlThreshold)
+	}
 
-	pgWriter := newPGLiveWriter(getEnv("DATABASE_URL", ""))
-	eventQueue := newAsyncEventQueue(1024, getEnv("SECURITY_EVENT_LOG_PATH", ""), pgWriter)
+	pgWriter := newPGLiveWriter(cfg.DatabaseURL)
+	eventQueue := newAsyncEventQueue(1024, cfg.SecurityEventLogPath, pgWriter)
 	stats := &statsTracker{eventQueue: eventQueue}
 	pool, err := newBackendPool(backendList, stats)
 	if err != nil {

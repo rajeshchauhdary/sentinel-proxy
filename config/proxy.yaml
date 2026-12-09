@@ -1,0 +1,20 @@
+proxy:
+  listen_addr: ":8080"
+  backend_urls: "http://127.0.0.1:8081"
+  max_body_bytes: 1048576
+  health_check_interval_sec: 5
+
+rate_limit:
+  rpm: 12
+  burst: 5
+
+ml:
+  enabled: true
+  mode: "monitor" # off | monitor | shadow | enforce
+  endpoint: "http://127.0.0.1:8002"
+  timeout_ms: 150
+  anomaly_threshold: 0.80
+
+security:
+  blocked_ips: ""
+  event_log_path: "/tmp/sp_events.jsonl"
