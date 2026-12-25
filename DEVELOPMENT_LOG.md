@@ -9,8 +9,9 @@ Chronological notes on engineering sessions, checks, and remaining gaps.
 - Ran a local smoke test with `simulator/simulate.py` (`mixed`, 5s) and documented the startup health-check recovery behavior (`2914b49`).
 - Expanded `/dashboard` tabs, policy creation/delete confirmation, and connection/stale banners (`0701795`), verified with `next build`, and updated logs (`ec936f5`).
 - Checked Docker Compose startup (`e19cfe6`, `dfa2151`): `proxy_reachable: false` within a short startup window, `postgres`/`redis` still starting, and `ml-scorer` installing dependencies at startup.
-- Ran readiness-ordered `/health` timing checks (`b104d6e`, `3a2f913`) and an unthrottled `200`-only pass (`RATE_LIMIT_RPM=10000`, `RATE_LIMIT_BURST=1000`): direct `:8081` mean `0.95ms` (median `0.35ms`), proxy `:8080` mean `0.92ms` (median `0.70ms`).
-- Remaining: capture UI screenshots and optionally verify full Docker Compose readiness.
+- Ran readiness-ordered `/health` timing checks (`b104d6e`, `3a2f913`) and an unthrottled `200`-only pass (`6dc9c42`, `c7aa66c`): direct `:8081` mean `0.95ms` (median `0.35ms`), proxy `:8080` mean `0.92ms` (median `0.70ms`).
+- Captured and verified browser screenshots of `/` and `/dashboard` against a live `control-plane/server.py` (`Connected` status, all 10 tabs, empty-state counters).
+- Remaining: optionally verify full healthy Docker Compose startup and DB initialization.
 
 ## 2026-12-09
 - Added control-plane token auth, endpoint analytics, backend health, MIT `LICENSE`, `docs/` guides, and security/threat model docs (`383af5f`, `bae97ae`, `74de56f`).

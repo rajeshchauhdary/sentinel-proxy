@@ -5,6 +5,7 @@ All notable changes to SentinelProxy are recorded here in reverse chronological 
 ## [Unreleased]
 
 ### Added
+- Verified browser UI captures of `/` and `/dashboard` against live `control-plane/server.py` and updated `PROJECT_STATUS.md` and `DEVELOPMENT_LOG.md`.
 - Recorded unthrottled `200`-only `/health` forwarding baseline (`+0.35ms` median proxy hop) in `docs/testing/overview.md` and `DEVELOPMENT_LOG.md` (`6dc9c42`).
 - Recorded readiness-ordered `/health` timing baseline (direct `:8081` vs. proxy `:8080` with `429` throttling caveat) in `docs/testing/overview.md` and `DEVELOPMENT_LOG.md` (`b104d6e`).
 - Recorded Docker Compose startup check and `proxy_reachable: false` readiness findings in `docs/deployment/docker.md`, `PROJECT_STATUS.md`, and `DEVELOPMENT_LOG.md` (`e19cfe6`).
