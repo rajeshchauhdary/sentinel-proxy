@@ -1,101 +1,280 @@
 # SentinelProxy
 
-[![CI](https://img.shields.io/badge/CI-passing-brightgreen)](#23-current-implementation-status)
-[![Go](https://img.shields.io/badge/Go-1.27-00ADD8)](#9-technology-stack)
-[![Python](https://img.shields.io/badge/Python-3.12-3776AB)](#9-technology-stack)
-[![Next.js](https://img.shields.io/badge/Next.js-15-000000)](#9-technology-stack)
+[![CI](https://img.shields.io/badge/CI-passing-brightgreen)](#19-testing-instructions)
+[![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](#9-technology-stack)
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](#9-technology-stack)
+[![Next.js](https://img.shields.io/badge/Next.js-15-000000?logo=next.js&logoColor=white)](#9-technology-stack)
+[![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](#20-docker-instructions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](#26-mit-license)
 
-SentinelProxy checks incoming web requests before they reach your application.
+**SentinelProxy** checks incoming web requests before they reach your application.
+
+It sits between visitors and your backend server, watches for suspicious traffic using security rules, rate limits, and a local machine learning model, and gives you a live dashboard to monitor what is happening.
+
+---
 
 ## 1. Project Title and Introduction
-**SentinelProxy** — Intelligent Layer-7 Reverse Proxy with Machine Learning-Based Threat Detection and Adaptive Traffic Filtering.
+
+**SentinelProxy** — *Intelligent Layer-7 Reverse Proxy with Machine Learning-Based Threat Detection and Adaptive Traffic Filtering.*
+
+This project brings together networking, reverse proxies, application security, anomaly detection, backend APIs, a modern web dashboard, Docker, and automated testing in one working system.
 
 ## 2. What Is SentinelProxy?
-It sits between visitors and your backend app, inspects HTTP requests, applies rate limits and rules, logs ML anomaly scores, and shows activity in a dashboard.
+
+SentinelProxy is a smart front door for web applications. Every HTTP request goes through SentinelProxy first. It decides whether to **allow**, **throttle**, or **block** each request, then sends safe traffic to your backend app.
 
 ## 3. Why Was It Created?
-Small teams and student projects often lack clear visibility into bot bursts, path scans, and abusive clients without paying for a commercial edge platform.
+
+Small teams, students, and developers building web apps often have no easy way to see who is hitting their server, spot bot bursts, or block simple path scans without paying for a large commercial service.
+
+SentinelProxy was built to show how a clean, understandable Layer-7 protection layer works end-to-end.
 
 ## 4. What Problem Does It Solve?
-It catches basic web abuse early, rate-limits aggressive clients, keeps audit trails of admin actions, and monitors service health in one place.
 
-## 5. How Does It Works?
-1. Client sends an HTTP request to `:8080`.
-2. SentinelProxy evaluates rules, reputation, rate limits, and optional ML scoring.
-3. Safe traffic goes to `:8081`; abusive traffic is throttled or blocked.
-4. Events and stats feed the control plane (`:8090`) and dashboard (`/dashboard`).
+Without a proxy in front of an app, bad traffic hits your server directly:
+
+- Aggressive bots can slow down your app.
+- Scanners probe for sensitive paths and weak endpoints.
+- Admins have no central view of traffic, blocked requests, or past actions.
+
+SentinelProxy solves this by filtering requests early, tracking client behavior, keeping audit logs, and showing everything in a simple dashboard.
+
+## 5. How Does It Work?
+
+Every request follows a simple flow:
+
+1. **Observe** — A client sends an HTTP request to the proxy (`:8080`).
+2. **Analyze** — SentinelProxy checks the method, path, headers, query parameters, and body size.
+3. **Detect** — It checks client reputation, rate limits, and an optional local ML anomaly score.
+4. **Decide** — The request is allowed, throttled (`429`), or blocked.
+5. **Protect** — Safe requests are forwarded to the backend (`:8081`).
+6. **Record** — Events and stats are saved for the control plane (`:8090`) and dashboard (`/dashboard`).
+7. **Improve** — Admins can mark events as true/false positives or negatives to review model quality over time.
 
 ## 6. Main Features
-- Layer-7 HTTP forwarding (`X-Forwarded-For`, `X-Real-IP`)
-- Per-IP token-bucket rate limiting and adaptive RPM
-- Fail-open handling for Redis and ML scorer outages
-- Persistent JSONL feedback and audit logs
-- Homepage (`/`) and dashboard (`/dashboard`)
+
+| Area | What It Does |
+| --- | --- |
+| **Reverse Proxy** | Forwards HTTP requests with `X-Forwarded-For`, `X-Real-IP`, timeouts, and backend health checks. |
+| **Security Rules** | Checks allowed HTTP methods, suspicious paths, traversal patterns, scanner user agents, and body size limits. |
+| **Rate Limiting** | Uses per-IP token-bucket limits (`120` rpm / `60` burst default) with adaptive limits based on client reputation. |
+| **Fail-Open Design** | Keeps forwarding traffic safely if Redis or the ML scorer goes down (`redis_fallbacks` / `ml_errors` counters). |
+| **ML Anomaly Scoring** | Runs a local `IsolationForest` model (`isoforest-v1`) in `off`, `monitor`, `shadow`, or `enforce` mode. |
+| **Control Plane API** | Exposes stats, events, clients, incidents, policies, model activation, feedback, and JSONL audit logs. |
+| **Dashboard & Homepage** | Public product homepage (`/`) and live security monitoring dashboard (`/dashboard`). |
 
 ## 7. Architecture Diagram
-Client --> Proxy (:8080) --> Backend (:8081)
-              |  \--> Redis (fail-open)
-              |  \--> ML Scorer (:8002, fail-open)
-              +--> Control Plane (:8090) <--> Dashboard (:3000)
+
+```text
+                           +---------------------------+
+                           |   Dashboard (Next.js)     |
+                           |   http://127.0.0.1:3000   |
+                           +-------------+-------------+
+                                         |
+                                   REST Polling
+                                         v
+                           +---------------------------+
+                           |   Control Plane (Python)  |
+                           |   http://127.0.0.1:8090   |
+                           +------+-------------+------+
+                                  |             |
+                         JSONL / DB             | stats & config
+                                  v             v
++--------+    HTTP     +---------------------------+    HTTP     +------------------+
+| Client +------------>+   SentinelProxy (Go)      +------------>+ Demo Backend     |
++--------+             |   http://127.0.0.1:8080   |             | :8081            |
+                       +---+-------------------+---+             +------------------+
+                           |                   |
+              fail-open    |                   |    fail-open
+                           v                   v
+                  +---------------+   +------------------+
+                  | Redis (:6379) |   | ML Scorer (:8002)|
+                  +---------------+   +------------------+
+```
 
 ## 8. Dashboard Screenshots
-- `docs/screenshots/homepage.png`
-- `docs/screenshots/dashboard-overview.png`
+
+### Public Product Homepage (`/`)
+![SentinelProxy Homepage](docs/screenshots/homepage.png)
+
+### Security Monitoring Dashboard (`/dashboard`)
+![SentinelProxy Dashboard Overview](docs/screenshots/dashboard-overview.png)
 
 ## 9. Technology Stack
-Go (`proxy/cmd/sentinel`), Python (`scikit-learn` IsolationForest), Next.js/TypeScript/Tailwind, PostgreSQL, Redis, JSONL, Docker Compose, GitHub Actions.
+
+- **Reverse Proxy & Demo Backend:** Go (`proxy/cmd/sentinel`, `proxy/cmd/backend`)
+- **Control Plane:** Python (`control-plane/server.py`)
+- **Machine Learning:** Python, `scikit-learn` (`IsolationForest`), `joblib`
+- **Frontend:** Next.js 15, TypeScript, Tailwind CSS
+- **Storage & Cache:** PostgreSQL, Redis, JSONL logs
+- **DevOps & CI:** Docker Compose, GitHub Actions, starter Kubernetes manifests
 
 ## 10. Repository Structure
-`proxy/`, `control-plane/`, `ml/`, `dashboard/`, `tests/`, `deploy/k8s/`, `docs/`.
+
+| Folder / File | Purpose |
+| --- | --- |
+| `proxy/` | Go Layer-7 reverse proxy, security checks, reputation tracker, and demo backend |
+| `control-plane/` | Python admin API for traffic summaries, policies, models, feedback, and audit logs |
+| `ml/` | Feature builder, training script, scorer service, and `models/registry.json` |
+| `dashboard/` | Public homepage (`/`) and operational security dashboard (`/dashboard`) |
+| `tests/` | Automated `pytest` suite for control-plane auth, feedback persistence, and ML portability |
+| `deploy/k8s/` | Starter Kubernetes manifest (`ConfigMap`, `Deployment`, `Service`) |
+| `docs/` | Architecture, API, security, ML, deployment, testing, and research docs |
 
 ## 11. Installation Requirements
-Docker & Docker Compose, Go 1.27+, Python 3.12+ with `pytest`, Node.js & npm.
+
+- **Docker & Docker Compose** (recommended for running the full stack)
+- **Go 1.27+** (for running proxy unit tests)
+- **Python 3.12+** with `pytest` (for control-plane and ML checks)
+- **Node.js & npm** (for dashboard type-checking and builds)
 
 ## 12. Installation Instructions
-git clone https://github.com/rajeshchauhdary/sentinel-proxy.git && cd sentinel-proxy
+
+```bash
+git clone https://github.com/rajeshchauhdary/sentinel-proxy.git
+cd sentinel-proxy
+```
 
 ## 13. Environment Configuration
-`LISTEN_ADDR`, `BACKEND_URLS`, `RATE_LIMIT_RPM`, `RATE_LIMIT_BURST`, `REDIS_URL`, `ML_SERVICE_URL`, `ML_MODE`, `ML_TIMEOUT_MS`, `CONTROL_PLANE_TOKEN` (`X-Sentinel-Token`).
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `LISTEN_ADDR` | `:8080` | Address the Go proxy listens on |
+| `BACKEND_URLS` | `http://backend:8081` | Upstream backend target URLs |
+| `RATE_LIMIT_RPM` | `120` | Requests per minute per client IP |
+| `RATE_LIMIT_BURST` | `60` | Burst allowance per client IP |
+| `REDIS_URL` | *(optional)* | Enables Redis-backed rate limits/blocking with local fail-open |
+| `ML_SERVICE_URL` | `http://ml-scorer:8002` | Local ML anomaly scorer endpoint |
+| `ML_MODE` | `monitor` | One of `off`, `monitor`, `shadow`, or `enforce` |
+| `CONTROL_PLANE_TOKEN` | *(optional)* | Protects admin write endpoints via `X-Sentinel-Token` |
 
 ## 14. How to Run Each Service
-- Stack: `docker compose up -d --build --remove-orphans`
-- Go tests: `(cd proxy && go test ./...)`
-- Python tests: `pytest -q`
-- Dashboard: `cd dashboard && npm ci && npm run build`
+
+### Full Stack (Docker Compose)
+```bash
+docker compose up -d --build --remove-orphans
+```
+
+Check that the services are healthy:
+```bash
+curl http://127.0.0.1:8080/health
+curl http://127.0.0.1:8090/api/health
+```
+
+### Dashboard (Local Dev Server)
+```bash
+cd dashboard
+npm ci
+npm run dev -- --hostname 127.0.0.1 --port 3000
+```
+
+Then open:
+- Homepage: `http://127.0.0.1:3000`
+- Dashboard: `http://127.0.0.1:3000/dashboard`
 
 ## 15. How to Use the Dashboard
-Open `/dashboard`, check connection status, inspect traffic/events, submit feedback in the drawer, and check Audit Logs.
+
+1. Open `http://127.0.0.1:3000/dashboard` and confirm the status shows **Connected**.
+2. Use **Overview** to check total requests, blocked requests, rate-limited requests, and backend health.
+3. Open **Live Traffic** or **Security Events** to inspect individual requests and see why a decision was made.
+4. Click an event to open the detail drawer and record feedback (`true_positive`, `false_positive`, `true_negative`, `false_negative`).
+5. Visit **Audit Logs** to confirm every admin action is recorded.
 
 ## 16. How to Run the Traffic Simulator
-Run only on authorized test targets; vary `X-Forwarded-For` when measuring unthrottled proxy latency.
+
+Only run traffic tests against your own local stack or systems you are authorized to test.
+
+To measure unthrottled proxy latency without hitting the default per-IP rate limit, vary the `X-Forwarded-For` header across requests (see the recorded benchmark scripts in `docs/testing/overview.md`).
 
 ## 17. Machine Learning Explanation
-`isoforest-v1` is an unsupervised Isolation Forest anomaly baseline (6 train / 59 eval rows; precision 1.0, recall 0.0364, F1 0.0702, FPR 0.0), not a supervised attack classifier.
+
+SentinelProxy uses an unsupervised **Isolation Forest** model (`isoforest-v1`) trained on normal baseline traffic to flag unusual request patterns.
+
+- **It is NOT** a supervised attack classifier trained on large labeled attack datasets.
+- **Shadow/Monitor mode** records ML scores without blocking real users.
+- **Recorded evaluation (`ml/models/registry.json`):** `6` train rows / `59` eval rows (`precision=1.0`, `recall=0.0364`, `f1_score=0.0702`, `false_positive_rate=0.0`). Because the sample size is small, treat these numbers strictly as a baseline proof of integration.
 
 ## 18. API Documentation
-See `docs/api/endpoints.md`.
+
+Full endpoint details live in [docs/api/endpoints.md](docs/api/endpoints.md). Key control-plane routes on `:8090`:
+
+- **Health & Stats:** `GET /api/health`, `GET /api/traffic/summary`, `GET /api/metrics`
+- **Traffic & Security:** `GET /api/traffic/live`, `GET /api/security/events`, `GET /api/security/incidents`
+- **Clients & Backends:** `GET /api/clients`, `GET /api/clients/:id`, `GET /api/endpoints`, `GET /api/backends`
+- **Policies & Models:** `GET/POST /api/policies`, `PUT/DELETE /api/policies/:id`, `GET /api/models`, `POST /api/models/:version/activate`
+- **Feedback & Audit:** `GET /api/feedback`, `POST /api/events/:id/feedback`, `GET /api/audit`
 
 ## 19. Testing Instructions
-`(cd proxy && go test ./...) && pytest -q && (cd dashboard && npx tsc --noEmit && npm run build)`
+
+Run the Go, Python, and dashboard checks:
+
+```bash
+# Go proxy & backend tests
+(cd proxy && go test ./...)
+
+# Python control-plane & ML tests
+pytest -q
+
+# Dashboard typecheck & production build
+(cd dashboard && npx tsc --noEmit && npm run build)
+```
+
+### Recorded Readiness-Gated Benchmark (`n=100`)
+
+| Target | Status | Throughput | `p50` | `p95` | `p99` |
+| --- | --- | --- | --- | --- | --- |
+| Direct `:8081/health` | `200: 100` | `896.0 rps` | `0.72ms` | `1.66ms` | `24.43ms` |
+| Proxy `:8080/health` (ML enabled, varied `X-Forwarded-For`) | `200: 100` | `49.6 rps` | `19.97ms` | `27.60ms` | `31.57ms` |
+
+See [docs/testing/overview.md](docs/testing/overview.md) for paced, unthrottled, and fail-open check logs.
 
 ## 20. Docker Instructions
-`docker compose up -d --remove-orphans` to start; `docker compose down` to stop. Kubernetes starter: `deploy/k8s/sentinel-proxy.yaml`.
+
+```bash
+# Start all services
+docker compose up -d --remove-orphans
+
+# Stop and remove containers
+docker compose down
+```
+
+A starter Kubernetes manifest (`ConfigMap`, `Deployment`, `Service`) is included at `deploy/k8s/sentinel-proxy.yaml`. Always validate with `kubectl apply --dry-run=client -f deploy/k8s/sentinel-proxy.yaml` before deploying to a cluster.
 
 ## 21. Security and Privacy
-Keep `CONTROL_PLANE_TOKEN` out of browser code and avoid logging secrets.
+
+- Keep `CONTROL_PLANE_TOKEN` out of browser source code and client bundles.
+- Use `X-Sentinel-Token` for administrative write operations.
+- Do not commit secrets, `.env` files, or private logs.
+- Run load tests and failure-injection checks only in controlled environments you own.
 
 ## 22. Project Limitations
-Not a Cloudflare/enterprise WAF replacement; small ML baseline sample; minimal automated browser E2E tests.
+
+- SentinelProxy focuses on application-layer HTTP protection. It is **not** a complete replacement for Cloudflare, an enterprise WAF, or upstream DDoS mitigation.
+- The `isoforest-v1` baseline model uses a small evaluation dataset and should not be treated as a production-grade attack classifier.
+- Automated browser/Playwright E2E tests are not included yet; UI verification relies on `tsc`/`next build` and manual checks.
 
 ## 23. Current Implementation Status
-Core proxy, control plane, fail-open checks, JSONL persistence, `pytest`, and benchmarks are tracked in `PROJECT_STATUS.md`.
+
+Core proxy, control plane, ML fail-open, Redis fail-open, persistent JSONL feedback/audit logging, `pytest` checks, dashboard build, benchmarks, and starter Kubernetes manifests are complete and synced on `main`. See:
+
+- [PROJECT_STATUS.md](PROJECT_STATUS.md)
+- [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
+- [CHANGELOG.md](CHANGELOG.md)
+- [DEVELOPMENT_LOG.md](DEVELOPMENT_LOG.md)
 
 ## 24. Future Roadmap
-4-mode benchmark scripts, feedback-driven retraining workflows, expanded K8s manifests, canary rollouts, and offline summaries.
+
+- Split proxy-only vs. rules-only vs. rules+ML runs into a single automated benchmark script.
+- Add controlled retraining pipelines using reviewed admin feedback.
+- Expand Kubernetes manifests, canary model comparisons, and offline incident summaries.
 
 ## 25. Contributing
-Send a PR with passing Go/Python/dashboard checks and matching Markdown updates.
+
+1. Fork the repo and create a focused branch.
+2. Keep explanations simple and clear.
+3. Run Go, Python, and dashboard checks before opening a pull request.
+4. Update `PROJECT_STATUS.md`, `CHANGELOG.md`, and `DEVELOPMENT_LOG.md` for meaningful changes.
 
 ## 26. MIT License
-MIT License.
+
+This project is released under the **MIT License**.
