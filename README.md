@@ -262,12 +262,6 @@ Core proxy, control plane, ML fail-open, Redis fail-open, persistent JSONL feedb
 - [CHANGELOG.md](CHANGELOG.md)
 - [DEVELOPMENT_LOG.md](DEVELOPMENT_LOG.md)
 
-## 24. Future Roadmap
-
-- Split proxy-only vs. rules-only vs. rules+ML runs into a single automated benchmark script.
-- Add controlled retraining pipelines using reviewed admin feedback.
-- Expand Kubernetes manifests, canary model comparisons, and offline incident summaries.
-
 ## 25. Contributing
 
 1. Fork the repo and create a focused branch.
