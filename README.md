@@ -76,6 +76,11 @@ Run `simulator/simulate.py` only against your own local or authorized test envir
 
 `isoforest-v1` is an unsupervised Isolation Forest baseline trained on normal traffic patterns to flag unusual request behavior. It is not a supervised malware or attack classifier.
 
+## Dashboard Screenshots
+
+- **Homepage (`/`):** ![SentinelProxy Homepage](docs/screenshots/homepage.png)
+- **Dashboard (`/dashboard`):** ![SentinelProxy Dashboard Overview](docs/screenshots/dashboard-overview.png)
+
 ## API & Documentation
 
 - [Architecture Overview](docs/architecture/overview.md)
@@ -96,7 +101,7 @@ Run `simulator/simulate.py` only against your own local or authorized test envir
 
 ## Limitations & Scope
 
-SentinelProxy protects Layer-7 HTTP traffic; it does not replace upstream DDoS mitigation, a full commercial WAF, or network firewalls. Dashboard screenshots are not committed yet.
+SentinelProxy protects Layer-7 HTTP traffic; it does not replace upstream DDoS mitigation, a full commercial WAF, or network firewalls.
 
 ## Current Status & Roadmap
 
