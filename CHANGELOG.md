@@ -5,6 +5,7 @@ All notable changes to SentinelProxy are recorded here in reverse chronological 
 ## [Unreleased]
 
 ### Added
+- Verified full 6-service Docker Compose readiness (`proxy_reachable: true`, `:8080/health` returning `healthy`, `postgres` and `redis` healthy) after bumping Go to `1.27-alpine` and pinning `scikit-learn==1.9.0` for `ml-scorer`.
 - Verified browser UI captures of `/` and `/dashboard` against live `control-plane/server.py` and updated `PROJECT_STATUS.md` and `DEVELOPMENT_LOG.md`.
 - Recorded unthrottled `200`-only `/health` forwarding baseline (`+0.35ms` median proxy hop) in `docs/testing/overview.md` and `DEVELOPMENT_LOG.md` (`6dc9c42`).
 - Recorded readiness-ordered `/health` timing baseline (direct `:8081` vs. proxy `:8080` with `429` throttling caveat) in `docs/testing/overview.md` and `DEVELOPMENT_LOG.md` (`b104d6e`).
@@ -21,6 +22,7 @@ All notable changes to SentinelProxy are recorded here in reverse chronological 
 - `config/proxy.yaml`, `database/migrations/001_full_schema.sql`, and `database/seeds/001_defaults.sql` (`ee5129f`).
 
 ### Changed
+- Fixed `backend` volume mount, `proxy` command, and Compose health dependencies (`5642d37`).
 - Rewrote `README.md` in plain open-source format with architecture diagram, ML scope notes, and doc links (`b97413b`).
 - Removed empty placeholder scaffold directories across the repository (`ee5129f`).
 - Spooling `403`/`429` security events to JSONL with async queue consumer and PostgreSQL fallback (`5c91243`, `320e65b`, `b2cf827`, `c1cea45`).
