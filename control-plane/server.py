@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+from pathlib import Path
 import urllib.request
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -184,23 +185,44 @@ def read_models(registry_path: str) -> dict:
     return {"active_version": "none", "models": []}
 
 
-def make_handler(proxy_stats_url: str, event_log_path: str, registry_path: str, api_token: str = ""):
+
+def append_jsonl(path: str, record: dict):
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open('a', encoding='utf-8') as f:
+        f.write(json.dumps(record) + '\n')
+
+def read_jsonl(path: str, limit: int = 200) -> list[dict]:
+    target = Path(path)
+    if not target.exists():
+        return []
+    rows = []
+    for line in target.read_text(encoding='utf-8').splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return rows[-limit:]
+
+def make_handler(proxy_stats_url: str, event_log_path: str, registry_path: str, api_token: str = "", feedback_log_path: str = "/tmp/sentinel_feedback.jsonl", audit_log_path: str = "/tmp/sentinel_audit.jsonl"):
     policies = [dict(p) for p in DEFAULT_POLICIES]
     registry_state = read_models(registry_path)
-    audit_logs: list[dict] = []
+    audit_logs: list[dict] = read_jsonl(audit_log_path, 100)[::-1]
+    feedback_records: list[dict] = read_jsonl(feedback_log_path, 500)
 
     def record_audit(action: str, target: str, details: dict):
-        audit_logs.insert(
-            0,
-            {
-                "timestamp": now_iso(),
-                "actor": "admin",
-                "action": action,
-                "target": target,
-                "details": details,
-            },
-        )
+        entry = {
+            "action": action,
+            "target": target,
+            "details": details,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        audit_logs.insert(0, entry)
         del audit_logs[100:]
+        append_jsonl(audit_log_path, entry)
 
     class Handler(BaseHTTPRequestHandler):
         def _is_authorized(self) -> bool:
@@ -298,6 +320,8 @@ def make_handler(proxy_stats_url: str, event_log_path: str, registry_path: str, 
                 self._send_json(200, registry_state)
             elif path == "/api/audit":
                 self._send_json(200, {"audit_logs": audit_logs})
+            elif path == "/api/feedback":
+                self._send_json(200, {"feedback": feedback_records[-100:][::-1]})
             elif path == "/api/metrics":
                 stats = fetch_json(proxy_stats_url) or {}
                 events = read_all_events(event_log_path)
@@ -349,6 +373,32 @@ def make_handler(proxy_stats_url: str, event_log_path: str, registry_path: str, 
                 self._send_json(201, new_pol)
                 return
 
+            if path.startswith("/api/events/") and path.endswith("/feedback"):
+                parts = path.strip("/").split("/")
+                if len(parts) == 4 and parts[0] == "api" and parts[1] == "events" and parts[3] == "feedback":
+                    event_id = parts[2]
+                    try:
+                        length = int(self.headers.get("Content-Length", "0") or "0")
+                        body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                    except (ValueError, json.JSONDecodeError):
+                        self._send_json(400, {"error": "invalid json payload"})
+                        return
+                    label = str(body.get("label") or "").strip().lower()
+                    valid_labels = ("true_positive", "false_positive", "true_negative", "false_negative")
+                    if label not in valid_labels:
+                        self._send_json(400, {"error": "invalid feedback label"})
+                        return
+                    rec = {
+                        "event_id": event_id,
+                        "label": label,
+                        "notes": str(body.get("notes") or "").strip(),
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    }
+                    feedback_records.append(rec)
+                    append_jsonl(feedback_log_path, rec)
+                    record_audit("event_feedback_recorded", event_id, rec)
+                    self._send_json(201, rec)
+                    return
             if path.startswith("/api/models/") and path.endswith("/activate"):
                 parts = path.strip("/").split("/")
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "models" and parts[3] == "activate":
