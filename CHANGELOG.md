@@ -5,6 +5,7 @@ All notable changes to SentinelProxy are recorded here in reverse chronological 
 ## [Unreleased]
 
 ### Added
+- Recorded Docker Compose startup check and `proxy_reachable: false` readiness findings in `docs/deployment/docker.md`, `PROJECT_STATUS.md`, and `DEVELOPMENT_LOG.md` (`e19cfe6`).
 - Expanded `/dashboard` tabs (`Live Traffic`, `Endpoints`, `Policies` create/delete confirmation, `ML Models`, `Backends`, `Audit Logs`, `System Health`), decision filtering, and connected/disconnected status banners (`0701795`).
 - Unit tests for demo backend health and routing in `proxy/cmd/backend/main_test.go` (`05bae66`).
 - Deployment and testing documentation (`docs/deployment/docker.md`, `docs/testing/overview.md`) (`865b1ca`).
