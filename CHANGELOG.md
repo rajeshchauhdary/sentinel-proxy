@@ -26,3 +26,7 @@ All notable changes to SentinelProxy are recorded here in reverse chronological 
 - Rewrote `README.md` in plain open-source format with architecture diagram, ML scope notes, and doc links (`b97413b`).
 - Removed empty placeholder scaffold directories across the repository (`ee5129f`).
 - Spooling `403`/`429` security events to JSONL with async queue consumer and PostgreSQL fallback (`5c91243`, `320e65b`, `b2cf827`, `c1cea45`).
+
+## [2026-12-25] - Doc Sync & Screenshot Commit (`780e3f0`)
+- Committed `docs/screenshots/homepage.png` and `docs/screenshots/dashboard-overview.png` and wired them into `README.md`.
+- Reconciled `PROJECT_STATUS.md` and `IMPLEMENTATION_PLAN.md` status labels against `780e3f0`.

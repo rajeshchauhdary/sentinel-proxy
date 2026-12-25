@@ -16,3 +16,7 @@ Chronological notes on engineering sessions, checks, and remaining gaps.
 ## 2026-12-09
 - Added control-plane token auth, endpoint analytics, backend health, MIT `LICENSE`, `docs/` guides, and security/threat model docs (`383af5f`, `bae97ae`, `74de56f`).
 - Cleaned empty scaffold directories and added `config/proxy.yaml`, SQL migrations, and seed data (`ee5129f`).
+
+### 2026-12-25 — Doc Sync (`780e3f0`)
+- Synced status labels across `PROJECT_STATUS.md`, `IMPLEMENTATION_PLAN.md`, and `CHANGELOG.md`.
+- Verified `git status --short` before moving to the control-plane audit.
