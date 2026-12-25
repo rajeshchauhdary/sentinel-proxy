@@ -1,62 +1,107 @@
 # SentinelProxy
 
-**An open-source Layer-7 HTTP reverse proxy with rule checks, rate limiting, client risk scoring, ML anomaly detection, and a live control dashboard.**
+SentinelProxy checks incoming web requests before they reach your application.
 
-SentinelProxy sits in front of your web or API backend. Instead of blindly forwarding every request, it checks each request for risky patterns or burst abuse, calculates a risk score, logs security events, and lets you watch everything live in a web dashboard.
+It is an open-source Layer-7 HTTP reverse proxy with security rules, rate limiting, a local anomaly-scoring model (`isoforest-v1`), and a control-plane dashboard.
 
----
+## What Is SentinelProxy?
 
-## How It Works in Plain English
+SentinelProxy sits between visitors and your backend web service. It looks at each HTTP request, checks basic safety rules and request rates, scores unusual patterns locally, and decides whether to allow, slow down (429), or block (403) the request.
 
-1. **A client sends an HTTP request** (for example, `GET /health` or `POST /login`) to SentinelProxy (`:8080`).
-2. **The Go proxy inspects the request** using deterministic rules (such as blocking sensitive paths like `/.env`), token-bucket rate limiting (`429` when too many requests arrive too fast), client reputation/risk tracking, and optional local ML anomaly scoring (`isoforest-v1`).
-3. **A decision is made**:
-   - **Allow (`200` / backend status):** Safe enough to forward to the upstream backend (`:8081`).
-   - **Rate Limit / Throttle (`429`):** Too many requests in a short window.
-   - **Block (`403`):** Matched a security rule or blocked path/pattern.
-4. **Events & stats are recorded** to JSONL (and PostgreSQL when configured).
-5. **The Control Plane (`:8090`) and Dashboard (`:3000`)** read those stats, events, policies, and model info so you can see live traffic, inspect why a request was flagged, view client risk, check incidents, and toggle policies.
+## Why Was It Created?
 
----
+Small teams and students often run apps behind a reverse proxy with almost no visibility into who is hitting which endpoint, why requests were blocked, or how rate limits behave during traffic spikes.
 
-## Main Parts of the Project
+## What Problem Does It Solve?
 
-* `proxy/` — The Go reverse proxy (`cmd/sentinel`) and demo backend (`cmd/backend`).
-* `control-plane/` — Python HTTP API (`server.py`) serving summary stats, live events, clients, incidents, policies, model registry info, audit logs, and Prometheus-style metrics.
-* `dashboard/` — Next.js + TypeScript web UI (`http://localhost:3000`) for monitoring and policy toggles.
-* `ml/` — Isolation Forest training/scoring scripts and model artifacts (`ml/models/registry.json`).
-* `simulator/` — Controlled local traffic generator (`simulator/simulate.py`) for testing `normal`, `bot`, `login-abuse`, `flood`, and `mixed` traffic.
-* `database/` — SQL schema, migrations (`database/migrations/001_full_schema.sql`), and seed defaults (`database/seeds/001_defaults.sql`).
-* `docs/` — Plain-English guides for architecture, API endpoints, ML scoring, and research notes.
+- Stops obvious bad paths, scanner user agents, oversized bodies, and rapid request bursts before they hit your app.
+- Logs security decisions with reasons and risk scores so you can inspect them later.
+- Gives you one place to check traffic totals, client behavior, incidents, policies, and backend health.
 
----
+## How It Works
 
-## What the Dashboard Shows (Simple Guide)
+1. A client sends an HTTP request to the Go proxy (`:8080`).
+2. The proxy checks rules, request size, rate limits, and optional Redis state.
+3. Optional local ML scoring (`isoforest-v1`) adds an anomaly signal in `monitor`, `shadow`, or `enforce` mode.
+4. Safe requests go to the backend (`:8081`); blocked or throttled requests return `403` or `429` and record an event.
+5. The Python control plane (`:8090`) reads telemetry and logs for the Next.js dashboard (`:3000`).
 
-* **Top Cards:** Total requests seen, blocked (`403`) requests, rate-limited (`429`) requests, and average risk score (`0.000` to `1.000`, where higher means riskier).
-* **Policies:** Rules/controls you can toggle **Enabled / Disabled** (such as rate limiting, ML anomaly detection, and scanner/path guard).
-* **ML Model Registry:** Shows the active model version (`isoforest-v1`), training row count, and evaluation metrics.
-* **Recent Security Events:** Live table of flagged/blocked/throttled events. Click any row to see full event details.
-* **Tabs (`OVERVIEW`, `CLIENTS`, `INCIDENTS`, `AUDIT`):** Switch between main monitoring, per-client risk/event summaries, grouped incidents, and admin change history.
+```text
+Client --> Proxy (:8080) --> Backend (:8081)
+               |  ^
+               |  +-- Redis / ML scorer (optional, fail-open)
+               v
+         JSONL / DB --> Control Plane (:8090) --> Dashboard (:3000)
+```
 
----
+## Main Features
 
-## Real Problems We Hit & How We Fixed Them
+- Layer-7 HTTP forwarding with `X-Forwarded-For`, `X-Real-IP`, timeouts, graceful shutdown, and `/health` checks.
+- Method allowlists (`405`), path/UA/query/traversal blocking (`403`), body size limits (`413`), and token-bucket rate limiting (`429`).
+- Fail-open behavior if Redis or ML scoring is offline.
+- Control-plane API with policy CRUD, model registry activation, audit logs, Prometheus `/api/metrics`, and optional token auth.
+- Live Next.js dashboard with Overview, Clients, Incidents, and Audit views.
 
-* **Running `go run` from the wrong folder:** `go.mod` is inside `proxy/`, not the repository root—running `go run` from `proxy/` (or building into `bin/sentinel`) avoids module lookup errors.
-* **Graceful fallback when optional services aren't running:** If Redis or the ML scorer isn't running or times out, the proxy fails open safely instead of taking down normal traffic.
-* **Keeping live telemetry flowing cleanly:** Pointing the proxy's `SECURITY_EVENT_LOG_PATH` to a shared `.jsonl` file and `PROXY_STATS_URL` to `http://127.0.0.1:8080/_sentinel/stats` lets the control plane and dashboard update automatically without page reloads.
+## Technology Stack
 
----
+- **Proxy & Backend:** Go
+- **Control Plane, Simulator & ML:** Python (`isoforest-v1` Isolation Forest baseline)
+- **Dashboard:** Next.js, TypeScript
+- **Storage & Ops:** JSONL event logs, PostgreSQL schema/migrations, Redis (optional), Docker Compose, GitHub Actions
 
-## Honest Scope & Limitations
+## Repository Structure
 
-SentinelProxy focuses on **Layer-7 (HTTP application-layer)** traffic inspection, rate limiting, and anomaly scoring in a controlled environment. It does **not** replace upstream network/volumetric DDoS protection or guarantee 100% detection without false positives or false negatives.
+- `proxy/` — Go reverse proxy (`cmd/sentinel`) and demo backend (`cmd/backend`)
+- `control-plane/` — Python API (`server.py`)
+- `dashboard/` — Next.js web UI (`app/page.tsx`)
+- `ml/` — Feature scripts, training script, scorer, and model registry
+- `simulator/` — Traffic generator (`simulate.py`)
+- `config/` & `database/` — Proxy config, SQL schema, migrations, and seeds
+- `docs/` — Architecture, API, ML, security, threat model, and research notes
 
----
+## Installation & Running
 
-## More Documentation
+Requirements: Go, Python 3, and Node.js (for local runs), or Docker with Compose for containerized runs.
 
-* [Architecture & Troubleshooting Guide](docs/architecture/overview.md)
-* [Control-Plane API Reference](docs/api/endpoints.md)
-* [ML Anomaly Scoring](docs/ml/scoring.md)
+1. Copy `.env.example` and review ports/paths in `config/proxy.yaml`.
+2. Start the backend and Go proxy (`:8081` and `:8080`).
+3. Start `control-plane/server.py` (`:8090`), optionally with `CONTROL_PLANE_TOKEN`.
+4. Start the Next.js app in `dashboard/` (`:3000`).
+
+## Traffic Simulator
+
+Run `simulator/simulate.py` only against your own local or authorized test environment to generate `normal`, `bot`, `login-abuse`, `flood`, or `mixed` traffic.
+
+## Machine Learning Notes
+
+`isoforest-v1` is an unsupervised Isolation Forest baseline trained on normal traffic patterns to flag unusual request behavior. It is not a supervised malware or attack classifier.
+
+## API & Documentation
+
+- [Architecture Overview](docs/architecture/overview.md)
+- [API Endpoints](docs/api/endpoints.md)
+- [ML Scoring](docs/ml/scoring.md)
+- [Security Policy](docs/security/SECURITY.md)
+- [Threat Model](docs/security/THREAT_MODEL.md)
+- [Project Status](PROJECT_STATUS.md)
+- [Implementation Plan](IMPLEMENTATION_PLAN.md)
+- [Changelog](CHANGELOG.md)
+- [Development Log](DEVELOPMENT_LOG.md)
+
+## Testing & Docker
+
+- Run Go proxy tests from `proxy/` with `go test ./...`.
+- Run `npm run build` inside `dashboard/` to verify types and bundle output.
+- `docker-compose.yml` is in the repo, though full end-to-end container startup still needs live verification in your environment.
+
+## Limitations & Scope
+
+SentinelProxy protects Layer-7 HTTP traffic; it does not replace upstream DDoS mitigation, a full commercial WAF, or network firewalls. Dashboard screenshots are not committed yet.
+
+## Current Status & Roadmap
+
+Core proxy, control plane, dashboard polling, CI checks, and baseline docs are in place. Next up are expanding the public homepage vs. dashboard experience, adding backend tests and real benchmarks, and capturing real screenshots.
+
+## Contributing & License
+
+Contributions are welcome via pull requests and issues; keep changes focused and documented. Licensed under the [MIT License](LICENSE).
