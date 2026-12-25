@@ -8,8 +8,9 @@ Chronological notes on engineering sessions, checks, and remaining gaps.
 - Added `proxy/cmd/backend/main_test.go` (`05bae66`), verified `go test -v ./...` passes for both packages, and logged test results (`69a730d`).
 - Ran a local smoke test with `simulator/simulate.py` (`mixed`, 5s) and documented the startup health-check recovery behavior (`2914b49`).
 - Expanded `/dashboard` tabs, policy creation/delete confirmation, and connection/stale banners (`0701795`), verified with `next build`, and updated logs (`ec936f5`).
-- Stopped lingering local `backend` (7002) and `sentinel` (7009) processes, validated `docker compose config`, and ran a bounded `docker compose up -d --build` / `down` check: `control-plane` responded with `"proxy_reachable": false`, `postgres`/`redis` were still starting, and `ml-scorer` was running `pip install` on startup.
-- Remaining: document the compose check, inspect `proxy`/`backend`/`ml-scorer` compose logs if needed, run performance benchmarks, and capture UI screenshots.
+- Checked Docker Compose startup (`e19cfe6`, `dfa2151`): `proxy_reachable: false` within a short startup window, `postgres`/`redis` still starting, and `ml-scorer` installing dependencies at startup.
+- Ran a readiness-ordered 30-request `/health` timing check with pre-built binaries: direct `:8081` mean `0.73ms` (median `0.31ms`, 30x `200`), proxy `:8080` mean `0.36ms` (median `0.32ms`, 5x `200`, 25x `429`).
+- Remaining: record the timing check, add an unthrottled `200`-only pass if needed, and capture UI screenshots.
 
 ## 2026-12-09
 - Added control-plane token auth, endpoint analytics, backend health, MIT `LICENSE`, `docs/` guides, and security/threat model docs (`383af5f`, `bae97ae`, `74de56f`).
