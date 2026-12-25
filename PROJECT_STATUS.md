@@ -1,19 +1,25 @@
-# SentinelProxy Project Status
+# Project Status — SentinelProxy
 
-Snapshot date: 2026-12-25 (repository HEAD `5642d37` on `main`).
+Last updated: 2026-12-25 (`main` after `4782877`)
 
-## Current State
+## Overall Status
 
-- **IMPLEMENTED AND VERIFIED:** Go proxy (`proxy/cmd/sentinel`, `1.969s`) and demo backend (`proxy/cmd/backend`, `0.005s`) tests passing via `go test -v ./...`; control-plane API (`control-plane/server.py`), traffic simulator (`simulator/simulate.py`), Isolation Forest artifacts (`ml/models/registry.json`), Next.js `/` homepage and expanded `/dashboard` build (`next build`), live UI captures of `/` and `/dashboard` (connected to `127.0.0.1:8090`), unthrottled `/health` forwarding timing baseline, full `docker-compose.yml` 6-service startup (`proxy_reachable: true`, `/health` -> `healthy`, `postgres`/`redis` healthy), MIT `LICENSE`, and baseline docs under `docs/`.
-- **PARTIALLY IMPLEMENTED:** Deeper technical docs (feature engineering, training pipeline, performance measurements), backend/ML audit items (shadow mode clarity, admin feedback), and shadow-mode event recording proof and controlled Redis/PostgreSQL/ML/backend failure-injection tests.
-- **NOT STARTED:** Side-by-side `p50`/`p95`/`p99` latency and CPU/memory benchmarks (direct backend vs. proxy vs. rules vs. rules+ML), plus dashboard UI wiring for admin TP/FP/TN/FN feedback (API and JSONL persistence verified).
+Core proxy, control plane, ML scorer, Docker Compose stack, persistent feedback/audit logging, failure-injection checks, and baseline/unthrottled benchmarks are implemented and verified. SentinelProxy is focused on application-layer HTTP traffic protection and is not a replacement for Cloudflare, an enterprise WAF, or upstream DDoS protection.
 
-## Known Notes & Risks
+## Verified Features (`IMPLEMENTED AND VERIFIED`)
 
-- Build binaries exist under `bin/` and `proxy/bin/`; confirm ignore rules before committing future builds.
-- Both `database/schema.sql` and `database/migrations/001_full_schema.sql` are present; keep schema references aligned.
-- ML anomaly scoring uses an unsupervised Isolation Forest baseline (`isoforest-v1`), not a supervised attack classifier.
+- **Go Reverse Proxy (`:8080`) & Demo Backend (`:8081`):** Request forwarding, `X-Forwarded-For` / `X-Real-IP`, health checks, security rules, rate limiting (`120` rpm / `60` burst), reputation states (`TRUSTED` to `BLOCKED`), adaptive RPM, and `/_sentinel/stats`. `go test ./...` passes for `cmd/backend` and `cmd/sentinel`.
+- **Resilience & Fail-Open:** ML scorer outage returns `200` (`ml_errors: 1`); live Redis outage with `REDIS_URL` in `docker-compose.yml` returns `200` (`redis_fallbacks: 1`).
+- **Python Control Plane (`:8090`):** `GET /api/health`, `/api/traffic/summary`, `/api/traffic/live`, `/api/security/events`, `/api/security/incidents`, `/api/clients`, `/api/clients/:id`, `/api/endpoints`, `/api/backends`, `/api/policies`, `/api/models`, `/api/audit`, `/api/feedback`, `/api/metrics`; `POST /api/policies`, `/api/events/:id/feedback`, `/api/models/:version/activate`; `PUT`/`DELETE /api/policies/:id`; optional `CONTROL_PLANE_TOKEN` auth; JSONL persistence for feedback and audit logs.
+- **Dashboard & Homepage (Next.js / TypeScript):** `/` homepage and `/dashboard` with `X-Sentinel-Token` mutation headers, `audit_logs` parsing, `/api/feedback` hydration, and TP/FP/TN/FN drawer controls. `tsc --noEmit` and `next build` pass.
+- **Docker Compose & CI:** 6-service Compose stack verified healthy and cleanly torn down. Both GitHub Actions pipelines pass on `main`.
+- **Benchmarks (`n=100`):**
+  - Direct `:8081/health`: `200: 100`, `p50=1.99ms`, `p95=4.94ms`, `p99=34.79ms`
+  - Proxy `:8080/health` (unthrottled, varied `X-Forwarded-For`): `200: 100`, `p50=30.58ms`, `p95=54.06ms`, `p99=93.90ms`
+  - Proxy `:8080/health` (paced `delay=0.02s`, default limits): `200: 36, 429: 64`, `p50=21.65ms`, `p95=40.79ms`, `p99=50.40ms`
 
-- **SYNC (2026-12-25 / `780e3f0`):** Screenshots (`homepage.png`, `dashboard-overview.png`) committed and linked in `README.md`; CI checks green.
+## Known Limitations & Remaining Work
 
-- **FAILURE INJECTION (2026-12-25):** ML scorer fail-open verified (`200`, `ml_errors: 1`); live Redis fallback still needs a `REDIS_ENABLED=true` run.
+- **ML Evaluation Sample Size (`isoforest-v1`):** Trained on a small normal baseline (`6` train rows / `59` eval rows; `precision=1.0`, `recall=0.0364`, `f1_score=0.0702`, `false_positive_rate=0.0`). It is an anomaly baseline scorer, not a supervised attack classifier.
+- **Automated Test Suites (`NOT STARTED`):** No dedicated Python `pytest` suite under `tests/` or automated frontend/Playwright E2E tests yet; Python and UI checks were verified via `py_compile`, `tsc`/`next build`, and live `curl`/browser checks.
+- **Benchmark Depth (`PARTIALLY IMPLEMENTED`):** Direct vs. proxy (`monitor` mode) latency and `docker stats` are recorded; separate proxy-only vs. rules-only vs. rules+ML runs remain optional follow-up work.
