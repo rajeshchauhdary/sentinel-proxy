@@ -5,6 +5,7 @@ All notable changes to SentinelProxy are recorded here in reverse chronological 
 ## [Unreleased]
 
 ### Added
+- Expanded `/dashboard` tabs (`Live Traffic`, `Endpoints`, `Policies` create/delete confirmation, `ML Models`, `Backends`, `Audit Logs`, `System Health`), decision filtering, and connected/disconnected status banners (`0701795`).
 - Unit tests for demo backend health and routing in `proxy/cmd/backend/main_test.go` (`05bae66`).
 - Deployment and testing documentation (`docs/deployment/docker.md`, `docs/testing/overview.md`) (`865b1ca`).
 - Dedicated public product homepage at `/` and preserved the operational dashboard at `/dashboard` (`b5f4229`).
