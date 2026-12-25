@@ -1,0 +1,24 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sentinel-proxy
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: sentinel-proxy
+  template:
+    metadata:
+      labels:
+        app: sentinel-proxy
+    spec:
+      containers:
+        - name: proxy
+          image: sentinel-proxy:latest
+          ports:
+            - containerPort: 8080
+          env:
+            - name: LISTEN_ADDR
+              value: ":8080"
+            - name: ML_MODE
+              value: "monitor"
