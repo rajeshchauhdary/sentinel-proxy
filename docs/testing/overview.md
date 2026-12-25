@@ -1,6 +1,6 @@
 # Testing Overview
 
-Current verification commands and gaps across SentinelProxy.
+Current verification commands, live smoke findings, and gaps across SentinelProxy.
 
 ## Existing Checks
 
@@ -8,7 +8,10 @@ Current verification commands and gaps across SentinelProxy.
 - **Python Services:** `py_compile` checks `control-plane/server.py` and `simulator/simulate.py`.
 - **Frontend:** `npm run build` under `dashboard/` verifies TypeScript types, lint rules, and static route generation for `/` and `/dashboard`.
 
+## Live Smoke Notes
+
+- Starting `proxy/cmd/backend` via `go run` concurrently with `proxy/cmd/sentinel` can trigger initial `503 no healthy backend` responses until the backend binds `:8081` and the health check marks it `HEALTHY`; those retries also feed client reputation/adaptive throttling (`429`). Start and wait for `:8081` before starting `:8080` during smoke tests.
+
 ## Gaps to Close
 
-- End-to-end multi-service runs across `:8080`, `:8081`, `:8090`, and `:3000` and Docker Compose startup still need fresh recorded verification.
-- Multi-mode performance benchmarks (direct backend vs. proxy vs. rules vs. ML) still need recorded measurements.
+- End-to-end multi-service runs with backend ready before proxy startup, Docker Compose container boot verification, and multi-mode performance benchmarks (direct backend vs. proxy vs. rules vs. ML).
