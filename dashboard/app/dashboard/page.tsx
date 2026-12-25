@@ -147,6 +147,9 @@ export default function DashboardPage() {
   const [backends, setBackends] = useState<BackendHealthItem[]>([]);
   const [incidents, setIncidents] = useState<IncidentRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>([]);
+  const [feedbackMap, setFeedbackMap] = useState<Record<string, { label: string; notes?: string; timestamp?: string }>>({});
+  const [adminToken, setAdminToken] = useState<string>("");
+  const [feedbackNotes, setFeedbackNotes] = useState<string>("");
 
   const [connected, setConnected] = useState<boolean>(false);
   const [lastUpdated, setLastUpdated] = useState<string>("");
@@ -171,13 +174,13 @@ export default function DashboardPage() {
         endpointsRes,
         backendsRes,
         incidentsRes,
-        auditRes,
+        auditRes, feedbackRes,
       ] = await Promise.all([
         fetch(`${API_BASE}/api/health`), fetch(`${API_BASE}/api/traffic/summary`),
         fetch(`${API_BASE}/api/traffic/live`), fetch(`${API_BASE}/api/policies`),
         fetch(`${API_BASE}/api/models`), fetch(`${API_BASE}/api/clients`),
         fetch(`${API_BASE}/api/endpoints`), fetch(`${API_BASE}/api/backends`),
-        fetch(`${API_BASE}/api/security/incidents`), fetch(`${API_BASE}/api/audit`),
+        fetch(`${API_BASE}/api/security/incidents`), fetch(`${API_BASE}/api/audit`), fetch(`${API_BASE}/api/feedback`),
       ]);
 
       if (!summaryRes.ok) {
@@ -194,7 +197,7 @@ export default function DashboardPage() {
         endpointsData,
         backendsData,
         incidentsData,
-        auditData,
+        auditData, feedbackData,
       ] = await Promise.all([
         healthRes.ok ? healthRes.json() : {},
         summaryRes.json(),
@@ -206,6 +209,7 @@ export default function DashboardPage() {
         backendsRes.ok ? backendsRes.json() : [],
         incidentsRes.ok ? incidentsRes.json() : [],
         auditRes.ok ? auditRes.json() : [],
+          feedbackRes && feedbackRes.ok ? feedbackRes.json() : [],
       ]);
 
       setHealth(healthData || {});
@@ -217,7 +221,14 @@ export default function DashboardPage() {
       setEndpoints(Array.isArray(endpointsData) ? endpointsData : endpointsData?.endpoints || []);
       setBackends(Array.isArray(backendsData) ? backendsData : backendsData?.backends || []);
       setIncidents(Array.isArray(incidentsData) ? incidentsData : incidentsData?.incidents || []);
-      setAuditLogs(Array.isArray(auditData) ? auditData : auditData?.audit || []);
+      setAuditLogs(Array.isArray(auditData) ? auditData : auditData?.audit_logs || auditData?.audit || []);
+      const fbPayload = feedbackRes && feedbackRes.ok ? await feedbackRes.json().catch(() => []) : [];
+      const fbList = Array.isArray(fbPayload) ? fbPayload : fbPayload?.feedback || [];
+      const nextFb: Record<string, { label: string; notes?: string; timestamp?: string }> = {};
+      for (const item of fbList) {
+        if (item && item.event_id) nextFb[String(item.event_id)] = item;
+      }
+      setFeedbackMap(nextFb);
 
       setConnected(true);
       setErrorMsg("");
@@ -239,11 +250,18 @@ export default function DashboardPage() {
     return events.filter((ev) => (ev.decision || "").toLowerCase() === decisionFilter);
   }, [events, decisionFilter]);
 
+  const authHeaders = (json = false): Record<string, string> => {
+    const h: Record<string, string> = {};
+    if (json) h["Content-Type"] = "application/json";
+    if (adminToken.trim()) h["X-Sentinel-Token"] = adminToken.trim();
+    return h;
+  };
+
   const togglePolicy = async (pol: PolicyItem) => {
     setNotice("");
     const res = await fetch(`${API_BASE}/api/policies/${encodeURIComponent(pol.id)}`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders(true),
       body: JSON.stringify({ enabled: !pol.enabled }),
     });
     if (res.ok) {
@@ -252,7 +270,7 @@ export default function DashboardPage() {
     } else {
       setErrorMsg(`Failed to update policy ${pol.id} (HTTP ${res.status}).`); } };  const createPolicy = async (e: React.FormEvent) => { e.preventDefault(); if (!newPolicyName.trim()) return; setNotice(""); const res = await fetch(`${API_BASE}/api/policies`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders(true),
       body: JSON.stringify({
         name: newPolicyName.trim(),
         action: newPolicyAction,
@@ -274,6 +292,7 @@ export default function DashboardPage() {
     setNotice("");
     const res = await fetch(`${API_BASE}/api/policies/${encodeURIComponent(id)}`, {
       method: "DELETE",
+      headers: authHeaders(false),
     });
     setPendingDeleteId(null);
     if (res.ok) {
@@ -288,12 +307,29 @@ export default function DashboardPage() {
     setNotice("");
     const res = await fetch(`${API_BASE}/api/models/${encodeURIComponent(version)}/activate`, {
       method: "POST",
+      headers: authHeaders(false),
     });
     if (res.ok) {
       setNotice(`Activated model ${version}.`);
       loadAll();
     } else {
-      setErrorMsg(`Failed to activate model ${version} (HTTP ${res.status}).`); } };  const cardStyle: React.CSSProperties = { background: "#141c33", border: "1px solid #243052", borderRadius: 10, padding: 16, };  return ( <main style={{ maxWidth: 1240, margin: "0 auto", padding: "28px 20px 64px" }}> <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 18, }} > <div> <h1 style={{ margin: 0, fontSize: 24 }}>SentinelProxy Dashboard</h1> <p style={{ margin: "4px 0 0", fontSize: 13, color: "#94a3b8" }}> Live control plane: <code>{API_BASE}</code> {lastUpdated ? ` · Updated ${lastUpdated}` : ""}
+      setErrorMsg(`Failed to activate model ${version} (HTTP ${res.status}).`); } };  const submitFeedback = async (eventId: string, label: string) => {
+    setNotice("");
+    const res = await fetch(`${API_BASE}/api/events/${encodeURIComponent(eventId)}/feedback`, {
+      method: "POST",
+      headers: authHeaders(true),
+      body: JSON.stringify({ label, notes: feedbackNotes.trim() }),
+    });
+    if (res.ok) {
+      setFeedbackNotes("");
+      setNotice(`Recorded ${label} for ${eventId}.`);
+      loadAll();
+    } else {
+      setErrorMsg(`Failed to record feedback (HTTP ${res.status}).`);
+    }
+  };
+
+  const cardStyle: React.CSSProperties = { background: "#141c33", border: "1px solid #243052", borderRadius: 10, padding: 16, };  return ( <main style={{ maxWidth: 1240, margin: "0 auto", padding: "28px 20px 64px" }}> <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 18, }} > <div> <h1 style={{ margin: 0, fontSize: 24 }}>SentinelProxy Dashboard</h1> <p style={{ margin: "4px 0 0", fontSize: 13, color: "#94a3b8" }}> Live control plane: <code>{API_BASE}</code> {lastUpdated ? ` · Updated ${lastUpdated}` : ""}
           </p>
         </div>
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
