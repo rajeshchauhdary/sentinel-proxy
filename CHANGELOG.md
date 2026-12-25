@@ -5,6 +5,8 @@ All notable changes to SentinelProxy are recorded here in reverse chronological 
 ## [Unreleased]
 
 ### Added
+- Unit tests for demo backend health and routing in `proxy/cmd/backend/main_test.go` (`05bae66`).
+- Deployment and testing documentation (`docs/deployment/docker.md`, `docs/testing/overview.md`) (`865b1ca`).
 - Dedicated public product homepage at `/` and preserved the operational dashboard at `/dashboard` (`b5f4229`).
 - `PROJECT_STATUS.md` and `IMPLEMENTATION_PLAN.md` establishing the repository audit snapshot and prioritized backlog (`ef3f6fa`).
 - `CHANGELOG.md` and `DEVELOPMENT_LOG.md` tracking release and session history (`51a7974`).
