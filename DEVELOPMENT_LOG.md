@@ -20,3 +20,5 @@ Chronological notes on engineering sessions, checks, and remaining gaps.
 ### 2026-12-25 — Doc Sync (`780e3f0`)
 - Synced status labels across `PROJECT_STATUS.md`, `IMPLEMENTATION_PLAN.md`, and `CHANGELOG.md`.
 - Verified `git status --short` before moving to the control-plane audit.
+
+- 2026-12-25: Verified `control-plane/server.py` feedback API (`GET /api/feedback`, `POST /api/events/<id>/feedback` with 400/201 validation) and JSONL audit persistence across handler restarts.

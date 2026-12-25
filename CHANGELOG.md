@@ -30,3 +30,5 @@ All notable changes to SentinelProxy are recorded here in reverse chronological 
 ## [2026-12-25] - Doc Sync & Screenshot Commit (`780e3f0`)
 - Committed `docs/screenshots/homepage.png` and `docs/screenshots/dashboard-overview.png` and wired them into `README.md`.
 - Reconciled `PROJECT_STATUS.md` and `IMPLEMENTATION_PLAN.md` status labels against `780e3f0`.
+
+- 2026-12-25: Verified `control-plane/server.py` feedback API (`GET /api/feedback`, `POST /api/events/<id>/feedback` with 400/201 validation) and JSONL audit persistence across handler restarts.
