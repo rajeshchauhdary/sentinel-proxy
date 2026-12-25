@@ -17,3 +17,7 @@ Current verification commands, live smoke findings, baseline timing notes, and g
 ## Gaps to Close
 
 - Docker Compose full-stack readiness (`proxy_reachable: true`, `ml-scorer` without startup `pip install`, DB init) and real UI screenshot capture.
+
+## Concurrent `ML_MODE` Smoke (2026-12-25)
+
+- Docker Compose (`4` workers, `30` requests/mode against `http://127.0.0.1:8080/health`, pre-baked `ml-scorer`): `monitor` `33.0 RPS` (`114.72ms` avg, `{200: 30}`), `shadow` `31.5 RPS` (`122.11ms` avg, `{200: 30}`), `enforce` `36.1 RPS` (`105.59ms` avg, `{200: 30}`).
