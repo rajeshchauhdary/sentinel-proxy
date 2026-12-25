@@ -47,6 +47,7 @@ services:
       ML_MODE: "monitor"
       ML_TIMEOUT_MS: "3000"
       SECURITY_EVENT_LOG_PATH: "/tmp/sentinel_events.jsonl"
+      REDIS_URL: "redis://redis:6379/0"
     ports:
       - "8080:8080"
     volumes:

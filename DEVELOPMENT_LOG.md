@@ -24,3 +24,5 @@ Chronological notes on engineering sessions, checks, and remaining gaps.
 - 2026-12-25: Verified `control-plane/server.py` feedback API (`GET /api/feedback`, `POST /api/events/<id>/feedback` with 400/201 validation) and JSONL audit persistence across handler restarts.
 
 - 2026-12-25 failure injection (Compose, `ml_mode=monitor`, `redis=disabled`): baseline `200`, `ml-down` `200` (`ml_errors: 1`, `allowed: 3`, `dropped_events: 0`), `redis-down` `200` (not a live Redis fallback test because `redis=disabled` in proxy config; `redis_fallbacks: 0`).
+
+- 2026-12-25 benchmarks (`n=100`): direct `:8081/health` `200: 100` (`p50=0.66ms`, `p95=1.22ms`, `p99=12.38ms`); proxy `:8080/health` (`delay=0.02s`) `200: 36, 429: 64` (`p50=21.65ms`, `p95=40.79ms`, `p99=50.40ms`) due to `rpm=120/burst=60`.
