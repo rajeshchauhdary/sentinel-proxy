@@ -1,107 +1,143 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
+
+type TabId =
+  | "overview"
+  | "live"
+  | "clients"
+  | "incidents"
+  | "endpoints"
+  | "policies"
+  | "models"
+  | "backends"
+  | "audit"
+  | "health";
 
 interface TrafficSummary {
   total_requests?: number;
   allowed?: number;
   blocked_403?: number;
+  method_rejected_405?: number;
   rate_limited_429?: number;
+  payload_too_large_413?: number;
+  backend_unavailable_503?: number;
   ml_anomalies_monitored?: number;
   ml_anomalies_blocked?: number;
+  ml_errors?: number;
+  redis_fallbacks?: number;
   avg_risk_score?: number;
-  reasons?: Record<string, number>;
   healthy_backends?: string[];
 }
 
 interface SecurityEvent {
-  timestamp: string;
-  client_ip: string;
-  method: string;
-  path: string;
-  status_code: number;
-  risk_score: number;
-  ml_score: number;
-  decision: string;
-  reason: string;
-  latency_ms: number;
+  id?: string;
+  timestamp?: string;
+  client_ip?: string;
+  method?: string;
+  path?: string;
+  status?: number;
+  risk_score?: number;
+  decision?: string;
+  reason?: string;
+  model_version?: string;
 }
 
 interface PolicyItem {
-  id: number;
-  name: string;
-  type: string;
-  mode: string;
-  enabled: boolean;
+  id: string;
+  name?: string;
+  enabled?: boolean;
+  action?: string;
+  description?: string;
+}
+
+interface ModelItem {
+  version: string;
+  algorithm?: string;
+  active?: boolean;
+  trained_at?: string;
+  dataset?: string;
+  features?: number;
 }
 
 interface ModelRegistry {
   active_version?: string;
-  models?: Array<{
-    version: string;
-    algorithm: string;
-    total_rows?: number;
-    metrics?: {
-      precision?: number;
-      recall?: number;
-      f1_score?: number;
-      false_positive_rate?: number;
-    };
-  }>;
+  mode?: string;
+  models?: ModelItem[];
 }
 
 interface ClientProfile {
-  client_ip: string;
-  events_count: number;
-  blocked_count: number;
-  throttled_count: number;
-  max_risk_score: number;
-  avg_risk_score: number;
-  last_seen: string;
-  status: string;
+  id?: string;
+  ip?: string;
+  requests?: number;
+  blocked?: number;
+  throttled?: number;
+  risk_score?: number;
+  reputation?: string;
 }
 
 interface EndpointStat {
-  endpoint: string;
-  requests: number;
-  blocked_count: number;
-  throttled_count: number;
-  avg_risk_score: number;
-  avg_latency_ms: number;
-  risk_level: string;
+  path?: string;
+  requests?: number;
+  blocked?: number;
+  throttled?: number;
+  avg_risk?: number;
+  avg_latency_ms?: number;
 }
 
 interface BackendHealthItem {
-  url: string;
-  healthy: boolean;
+  url?: string;
+  healthy?: boolean;
+  last_check?: string;
+  failures?: number;
 }
 
 interface IncidentRecord {
-  id: string;
-  endpoint: string;
-  reason: string;
-  severity: string;
-  event_count: number;
-  peak_risk_score: number;
-  clients_count: number;
-  start_time: string;
-  end_time: string;
-  mitigation: string;
-  status: string;
+  id?: string;
+  type?: string;
+  severity?: string;
+  endpoint?: string;
+  status?: string;
+  started_at?: string;
 }
 
 interface AuditEntry {
-  timestamp: string;
-  actor: string;
-  action: string;
-  target: string;
+  timestamp?: string;
+  action?: string;
+  target?: string;
+  actor?: string;
 }
 
-const API_BASE = process.env.NEXT_PUBLIC_CONTROL_PLANE_URL || "http://127.0.0.1:8090";
+interface HealthPayload {
+  status?: string;
+  proxy_reachable?: boolean;
+  proxy_stats_url?: string;
+  auth_enabled?: boolean;
+}
+
+const API_BASE =
+  typeof process !== "undefined" && process.env.NEXT_PUBLIC_CONTROL_PLANE_URL
+    ? process.env.NEXT_PUBLIC_CONTROL_PLANE_URL
+    : "http://127.0.0.1:8090";
+
+const TABS: { id: TabId; label: string }[] = [
+  { id: "overview", label: "Overview" },
+  { id: "live", label: "Live Traffic" },
+  { id: "clients", label: "Clients" },
+  { id: "incidents", label: "Incidents" },
+  { id: "endpoints", label: "Endpoints" },
+  { id: "policies", label: "Policies" },
+  { id: "models", label: "ML Models" },
+  { id: "backends", label: "Backends" },
+  { id: "audit", label: "Audit Logs" },
+  { id: "health", label: "System Health" },
+];
 
 export default function DashboardPage() {
-  const [tab, setTab] = useState<"overview" | "clients" | "incidents" | "audit">("overview");
+  const [tab, setTab] = useState<TabId>("overview");
   const [summary, setSummary] = useState<TrafficSummary>({});
+  const [health, setHealth] = useState<HealthPayload>({});
   const [events, setEvents] = useState<SecurityEvent[]>([]);
   const [selectedEvent, setSelectedEvent] = useState<SecurityEvent | null>(null);
   const [policies, setPolicies] = useState<PolicyItem[]>([]);
@@ -112,317 +148,548 @@ export default function DashboardPage() {
   const [incidents, setIncidents] = useState<IncidentRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>([]);
 
-  async function refreshAll() {
-    try {
-      const [sRes, eRes, pRes, mRes, cRes, epRes, bRes, iRes, aRes] = await Promise.all([
-        fetch(`${API_BASE}/api/traffic/summary`),
-        fetch(`${API_BASE}/api/security/events`),
-        fetch(`${API_BASE}/api/policies`),
-        fetch(`${API_BASE}/api/models`),
-        fetch(`${API_BASE}/api/clients`),
-        fetch(`${API_BASE}/api/endpoints`),
-        fetch(`${API_BASE}/api/backends`),
-        fetch(`${API_BASE}/api/security/incidents`),
-        fetch(`${API_BASE}/api/audit`),
-      ]);
-      if (sRes.ok) setSummary(await sRes.json());
-      if (eRes.ok) {
-        const eData = await eRes.json();
-        setEvents(eData.events || []);
-      }
-      if (pRes.ok) {
-        const pData = await pRes.json();
-        setPolicies(pData.policies || []);
-      }
-      if (mRes.ok) setModels(await mRes.json());
-      if (cRes.ok) {
-        const cData = await cRes.json();
-        setClients(cData.clients || []);
-      }
-      if (epRes.ok) {
-        const epData = await epRes.json();
-        setEndpoints(epData.endpoints || []);
-      }
-      if (bRes.ok) {
-        const bData = await bRes.json();
-        setBackends(bData.backends || []);
-      }
-      if (iRes.ok) {
-        const iData = await iRes.json();
-        setIncidents(iData.incidents || []);
-      }
-      if (aRes.ok) {
-        const aData = await aRes.json();
-        setAuditLogs(aData.audit_logs || []);
-      }
-    } catch {
-      // Keep last known snapshot on transient poll errors
-    }
-  }
+  const [connected, setConnected] = useState<boolean>(false);
+  const [lastUpdated, setLastUpdated] = useState<string>("");
+  const [errorMsg, setErrorMsg] = useState<string>("");
+  const [notice, setNotice] = useState<string>("");
 
-  useEffect(() => {
-    refreshAll();
-    const timer = setInterval(refreshAll, 2000);
-    return () => clearInterval(timer);
+  const [newPolicyName, setNewPolicyName] = useState("");
+  const [newPolicyAction, setNewPolicyAction] = useState("block");
+  const [newPolicyDesc, setNewPolicyDesc] = useState("");
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [decisionFilter, setDecisionFilter] = useState<string>("all");
+
+  const loadAll = useCallback(async () => {
+    try {
+      const [
+        healthRes,
+        summaryRes,
+        eventsRes,
+        policiesRes,
+        modelsRes,
+        clientsRes,
+        endpointsRes,
+        backendsRes,
+        incidentsRes,
+        auditRes,
+      ] = await Promise.all([
+        fetch(`${API_BASE}/api/health`), fetch(`${API_BASE}/api/traffic/summary`),
+        fetch(`${API_BASE}/api/traffic/live`), fetch(`${API_BASE}/api/policies`),
+        fetch(`${API_BASE}/api/models`), fetch(`${API_BASE}/api/clients`),
+        fetch(`${API_BASE}/api/endpoints`), fetch(`${API_BASE}/api/backends`),
+        fetch(`${API_BASE}/api/security/incidents`), fetch(`${API_BASE}/api/audit`),
+      ]);
+
+      if (!summaryRes.ok) {
+        throw new Error(`Control plane returned HTTP ${summaryRes.status}`);
+      }
+
+      const [
+        healthData,
+        summaryData,
+        eventsData,
+        policiesData,
+        modelsData,
+        clientsData,
+        endpointsData,
+        backendsData,
+        incidentsData,
+        auditData,
+      ] = await Promise.all([
+        healthRes.ok ? healthRes.json() : {},
+        summaryRes.json(),
+        eventsRes.ok ? eventsRes.json() : [],
+        policiesRes.ok ? policiesRes.json() : [],
+        modelsRes.ok ? modelsRes.json() : { active_version: "none", models: [] },
+        clientsRes.ok ? clientsRes.json() : [],
+        endpointsRes.ok ? endpointsRes.json() : [],
+        backendsRes.ok ? backendsRes.json() : [],
+        incidentsRes.ok ? incidentsRes.json() : [],
+        auditRes.ok ? auditRes.json() : [],
+      ]);
+
+      setHealth(healthData || {});
+      setSummary(summaryData || {});
+      setEvents(Array.isArray(eventsData) ? eventsData : eventsData?.events || []);
+      setPolicies(Array.isArray(policiesData) ? policiesData : policiesData?.policies || []);
+      setModels(modelsData || { active_version: "none", models: [] });
+      setClients(Array.isArray(clientsData) ? clientsData : clientsData?.clients || []);
+      setEndpoints(Array.isArray(endpointsData) ? endpointsData : endpointsData?.endpoints || []);
+      setBackends(Array.isArray(backendsData) ? backendsData : backendsData?.backends || []);
+      setIncidents(Array.isArray(incidentsData) ? incidentsData : incidentsData?.incidents || []);
+      setAuditLogs(Array.isArray(auditData) ? auditData : auditData?.audit || []);
+
+      setConnected(true);
+      setErrorMsg("");
+      setLastUpdated(new Date().toLocaleTimeString());
+    } catch (err) {
+      setConnected(false);
+      setErrorMsg(err instanceof Error ? err.message : "Control plane unreachable");
+    }
   }, []);
 
-  async function togglePolicy(pol: PolicyItem) {
-    await fetch(`${API_BASE}/api/policies/${pol.id}`, {
+  useEffect(() => {
+    loadAll();
+    const timer = setInterval(loadAll, 2000);
+    return () => clearInterval(timer);
+  }, [loadAll]);
+
+  const filteredEvents = useMemo(() => {
+    if (decisionFilter === "all") return events;
+    return events.filter((ev) => (ev.decision || "").toLowerCase() === decisionFilter);
+  }, [events, decisionFilter]);
+
+  const togglePolicy = async (pol: PolicyItem) => {
+    setNotice("");
+    const res = await fetch(`${API_BASE}/api/policies/${encodeURIComponent(pol.id)}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ enabled: !pol.enabled }),
     });
-    refreshAll();
-  }
+    if (res.ok) {
+      setNotice(`Updated policy ${pol.id}.`);
+      loadAll();
+    } else {
+      setErrorMsg(`Failed to update policy ${pol.id} (HTTP ${res.status}).`); } };  const createPolicy = async (e: React.FormEvent) => { e.preventDefault(); if (!newPolicyName.trim()) return; setNotice(""); const res = await fetch(`${API_BASE}/api/policies`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: newPolicyName.trim(),
+        action: newPolicyAction,
+        description: newPolicyDesc.trim(),
+        enabled: true,
+      }),
+    });
+    if (res.ok) {
+      setNewPolicyName("");
+      setNewPolicyDesc("");
+      setNotice("Policy created.");
+      loadAll();
+    } else {
+      setErrorMsg(`Failed to create policy (HTTP ${res.status}).`);
+    }
+  };
 
-  async function activateModel(version: string) {
-    await fetch(`${API_BASE}/api/models/${encodeURIComponent(version)}/activate`, {
+  const deletePolicy = async (id: string) => {
+    setNotice("");
+    const res = await fetch(`${API_BASE}/api/policies/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    setPendingDeleteId(null);
+    if (res.ok) {
+      setNotice(`Deleted policy ${id}.`);
+      loadAll();
+    } else {
+      setErrorMsg(`Failed to delete policy ${id} (HTTP${res.status}).`);
+    }
+  };
+
+  const activateModel = async (version: string) => {
+    setNotice("");
+    const res = await fetch(`${API_BASE}/api/models/${encodeURIComponent(version)}/activate`, {
       method: "POST",
     });
-    refreshAll();
-  }
+    if (res.ok) {
+      setNotice(`Activated model ${version}.`);
+      loadAll();
+    } else {
+      setErrorMsg(`Failed to activate model ${version} (HTTP ${res.status}).`); } };  const cardStyle: React.CSSProperties = { background: "#141c33", border: "1px solid #243052", borderRadius: 10, padding: 16, };  return ( <main style={{ maxWidth: 1240, margin: "0 auto", padding: "28px 20px 64px" }}> <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 18, }} > <div> <h1 style={{ margin: 0, fontSize: 24 }}>SentinelProxy Dashboard</h1> <p style={{ margin: "4px 0 0", fontSize: 13, color: "#94a3b8" }}> Live control plane: <code>{API_BASE}</code> {lastUpdated ? ` · Updated ${lastUpdated}` : ""}
+          </p>
+        </div>
+        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <span
+            style={{
+              padding: "5px 10px",
+              borderRadius: 999,
+              fontSize: 12,
+              fontWeight: 600,
+              background: connected ? "rgba(16,185,129,0.16)" : "rgba(239,68,68,0.18)",
+              color: connected ? "#34d399" : "#f87171",
+              border: `1px solid ${connected ? "#059669" : "#dc2626"}`,
+            }}
+          >
+            {connected ? "Connected" : "Disconnected / Stale"}
+          </span>
+          <button
+            type="button"
+            onClick={loadAll}
+            style={{
+              padding: "6px 12px",
+              borderRadius: 6,
+              border: "1px solid #334155",
+              background: "#1e293b",
+              color: "#e2e8f0",
+              cursor: "pointer",
+            }}
+          >
+            Refresh
+          </button>
+          <Link href="/" style={{ color: "#93c5fd", textDecoration: "none", fontSize: 14 }}>
+            Homepage
+          </Link>
+        </div>
+      </header>
 
-  return (
-    <main style={{ maxWidth: 1160, margin: "0 auto", padding: 24 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18, flexWrap: "wrap", gap: 12 }}>
-        <h1 style={{ margin: 0 }}>SentinelProxy Security Control Center</h1>
-        <div style={{ display: "flex", gap: 8 }}>
-          {(["overview", "clients", "incidents", "audit"] as const).map((t) => (
-            <button
-              key={t}
-              onClick={() => setTab(t)}
-              style={{
-                padding: "6px 12px",
-                borderRadius: 6,
-                cursor: "pointer",
-                background: tab === t ? "#2b4c8c" : "#141c33",
-                color: "#fff",
-                border: "1px solid #2b3a67",
-              }}
-            >
-              {t.toUpperCase()}
-            </button>
-          ))}
+      {errorMsg && (
+        <div
+          role="alert"
+          style={{
+            marginBottom: 14,
+            padding: "10px 14px",
+            borderRadius: 8,
+            background: "rgba(239,68,68,0.14)",
+            border: "1px solid #dc2626",
+            color: "#fca5a5",
+            fontSize: 13,
+          }}
+        >
+          Data unavailable or stale: {errorMsg}
         </div>
-      </div>
+      )}
+      {notice && (
+        <div
+          style={{
+            marginBottom: 14,
+            padding: "10px 14px",
+            borderRadius: 8,
+            background: "rgba(56,189,248,0.12)",
+            border: "1px solid #0284c7",
+            color: "#7dd3fc",
+            fontSize: 13,
+          }}
+        >
+          {notice}
+        </div>
+      )}
 
-      <section style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12, marginBottom: 24 }}>
-        <div style={{ background: "#141c33", padding: 16, borderRadius: 8 }}>
-          <div>Total Requests</div>
-          <strong style={{ fontSize: 24 }}>{summary.total_requests ?? 0}</strong>
-        </div>
-        <div style={{ background: "#141c33", padding: 16, borderRadius: 8 }}>
-          <div>Blocked (403)</div>
-          <strong style={{ fontSize: 24 }}>{summary.blocked_403 ?? 0}</strong>
-        </div>
-        <div style={{ background: "#141c33", padding: 16, borderRadius: 8 }}>
-          <div>Rate Limited (429)</div>
-          <strong style={{ fontSize: 24 }}>{summary.rate_limited_429 ?? 0}</strong>
-        </div>
-        <div style={{ background: "#141c33", padding: 16, borderRadius: 8 }}>
-          <div>Avg Ensemble Risk</div>
-          <strong style={{ fontSize: 24 }}>{(summary.avg_risk_score ?? 0).toFixed(3)}</strong>
-        </div>
-      </section>
+      <nav style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 20 }}>
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setTab(t.id)}
+            style={{
+              padding: "7px 12px",
+              borderRadius: 6,
+              border: "1px solid #2b3a63",
+              background: tab === t.id ? "#2b4c8c" : "#11182c",
+              color: "#f1f5f9",
+              cursor: "pointer",
+              fontSize: 13,
+              fontWeight: tab === t.id ? 600 : 400,
+            }}
+          >
+            {t.label}
+          </button>
+        ))}
+      </nav>
 
       {tab === "overview" && (
-        <>
-          <section style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 24 }}>
-            <div style={{ background: "#141c33", padding: 16, borderRadius: 8 }}>
-              <h2 style={{ marginTop: 0, fontSize: 18 }}>Policies</h2>
-              {policies.map((p) => (
-                <div key={p.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 0", borderBottom: "1px solid #243052" }}>
-                  <div>
-                    <strong>{p.name}</strong> ({p.type} · {p.mode})
-                  </div>
-                  <button onClick={() => togglePolicy(p)} style={{ padding: "4px 10px", cursor: "pointer" }}>
-                    {p.enabled ? "Enabled" : "Disabled"}
-                  </button>
-                </div>
-              ))}
-            </div>
+        <section style={{ display: "grid", gap: 18 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12 }}>
+            {[
+              ["Total Requests", summary.total_requests ?? 0],
+              ["Allowed", summary.allowed ?? 0],
+              ["Blocked (403)", summary.blocked_403 ?? 0],
+              ["Rate Limited (429)", summary.rate_limited_429 ?? 0],
+              ["Unavailable (503)", summary.backend_unavailable_503 ?? 0],
+              ["Avg Risk Score", (summary.avg_risk_score ?? 0).toFixed(3)],
+            ].map(([label, val]) => (
+              <div key={String(label)} style={cardStyle}>
+                <div style={{ fontSize: 12, color: "#94a3b8" }}>{label}</div>
+                <div style={{ fontSize: 24, fontWeight: 700, marginTop: 4 }}>{val}</div>
+              </div>
+            ))}
+          </div>
 
-            <div style={{ background: "#141c33", padding: 16, borderRadius: 8 }}>
-              <h2 style={{ marginTop: 0, fontSize: 18 }}>ML Model Registry (Active: {models.active_version || "none"})</h2>
-              {(models.models || []).map((m) => (
-                <div key={m.version} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 0", borderBottom: "1px solid #243052" }}>
-                  <div>
-                    <strong>{m.version}</strong> — {m.algorithm} (rows: {m.total_rows ?? 0})
-                    {m.metrics && (
-                      <div style={{ fontSize: 13, opacity: 0.85 }}>
-                        P: {m.metrics.precision ?? 0} | R: {m.metrics.recall ?? 0} | F1: {m.metrics.f1_score ?? 0} | FPR: {m.metrics.false_positive_rate ?? 0}
-                      </div>
-                    )}
-                  </div>
-                  <button
-                    onClick={() => activateModel(m.version)}
-                    disabled={models.active_version === m.version}
-                    style={{ padding: "4px 10px", cursor: models.active_version === m.version ? "default" : "pointer" }}
-                  >
-                    {models.active_version === m.version ? "Active" : "Activate"}
-                  </button>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          <section style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 16, marginBottom: 24 }}>
-            <div style={{ background: "#141c33", padding: 16, borderRadius: 8 }}>
-              <h2 style={{ marginTop: 0, fontSize: 18 }}>Endpoint Analytics</h2>
-              {endpoints.length === 0 ? (
-                <div style={{ opacity: 0.8 }}>No endpoint telemetry recorded yet.</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 14 }}>
+            <div style={cardStyle}>
+              <h2 style={{ margin: "0 0 10px", fontSize: 16 }}>Recent Security Events</h2>
+              {events.length === 0 ? (
+                <p style={{ color: "#94a3b8", fontSize: 13, margin: 0 }}>No events recorded yet.</p>
               ) : (
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-                  <thead>
-                    <tr style={{ textAlign: "left", borderBottom: "1px solid #243052" }}>
-                      <th>Endpoint</th>
-                      <th>Risk</th>
-                      <th>Events</th>
-                      <th>403s</th>
-                      <th>429s</th>
-                      <th>Avg Risk</th>
-                      <th>Avg ms</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {endpoints.map((ep) => (
-                      <tr key={ep.endpoint} style={{ borderBottom: "1px solid #1d2744" }}>
-                        <td>{ep.endpoint}</td>
-                        <td>{ep.risk_level}</td>
-                        <td>{ep.requests}</td>
-                        <td>{ep.blocked_count}</td>
-                        <td>{ep.throttled_count}</td>
-                        <td>{ep.avg_risk_score}</td>
-                        <td>{ep.avg_latency_ms}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 8 }}>
+                  {events.slice(0, 8).map((ev, i) => (
+                    <li key={ev.id || `${ev.timestamp}-${i}`}>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedEvent(ev)}
+                        style={{
+                          width: "100%",
+                          textAlign: "left",
+                          padding: "8px 10px",
+                          borderRadius: 6,
+                          border: "1px solid #243052",
+                          background: "#0f172a",
+                          color: "#e2e8f0",
+                          cursor: "pointer",
+                          fontSize: 12,
+                        }}
+                      >
+                        <strong>{ev.decision || ev.status || "event"}</strong> · {ev.method} {ev.path} ·{" "}
+                        {ev.client_ip || "unknown"}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               )}
             </div>
 
-            <div style={{ background: "#141c33", padding: 16, borderRadius: 8 }}>
-              <h2 style={{ marginTop: 0, fontSize: 18 }}>Backend Health</h2>
-              {backends.length === 0 ? (
-                <div style={{ opacity: 0.8 }}>No backends reported yet.</div>
+            <div style={cardStyle}>
+              <h2 style={{ margin: "0 0 10px", fontSize: 16 }}>Selected Event Details</h2>
+              {selectedEvent ? (
+                <pre style={{ margin: 0, fontSize: 12, overflowX: "auto", color: "#93c5fd" }}>
+                  {JSON.stringify(selectedEvent, null, 2)}
+                </pre>
               ) : (
-                backends.map((b) => (
-                  <div key={b.url} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 0", borderBottom: "1px solid #243052", fontSize: 13 }}>
-                    <code>{b.url}</code>
-                    <strong>{b.healthy ? "HEALTHY" : "UNHEALTHY"}</strong>
-                  </div>
-                ))
+                <p style={{ color: "#94a3b8", fontSize: 13, margin: 0 }}>
+                  Click an event to inspect its decision reason, risk score, and metadata.
+                </p>
               )}
             </div>
-          </section>
+          </div>
+        </section>
+      )}
 
-          <section style={{ background: "#141c33", padding: 16, borderRadius: 8, marginBottom: 16 }}>
-            <h2 style={{ marginTop: 0, fontSize: 18 }}>Recent Security Events (click row for explainability)</h2>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-              <thead>
-                <tr style={{ textAlign: "left", borderBottom: "1px solid #243052" }}>
-                  <th>Time</th>
-                  <th>Client IP</th>
-                  <th>Endpoint</th>
-                  <th>Decision</th>
-                  <th>Reason</th>
-                  <th>Risk</th>
-                </tr>
-              </thead>
-              <tbody>
-                {events.map((ev, idx) => (
-                  <tr
-                    key={idx}
-                    onClick={() => setSelectedEvent(ev)}
-                    style={{ borderBottom: "1px solid #1d2744", cursor: "pointer" }}
-                  >
-                    <td>{ev.timestamp}</td>
-                    <td>{ev.client_ip}</td>
-                    <td>{ev.method} {ev.path}</td>
-                    <td>{ev.decision}</td>
-                    <td>{ev.reason}</td>
-                    <td>{ev.risk_score}</td>
+      {tab === "live" && (
+        <section style={cardStyle}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 12 }}>
+            <h2 style={{ margin: 0, fontSize: 16 }}>Live Traffic & Security Events</h2>
+            <select
+              value={decisionFilter}
+              onChange={(e) => setDecisionFilter(e.target.value)}
+              style={{ padding: "6px 10px", borderRadius: 6, background: "#0f172a", color: "#e2e8f0", border: "1px solid #334155" }}
+            >
+              <option value="all">All decisions</option>
+              <option value="allow">Allow</option>
+              <option value="throttle">Throttle</option>
+              <option value="block">Block</option>
+            </select>
+          </div>
+          {filteredEvents.length === 0 ? (
+            <p style={{ color: "#94a3b8", fontSize: 13, margin: 0 }}>No matching traffic events.</p>
+          ) : (
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                <thead>
+                  <tr style={{ textAlign: "left", borderBottom: "1px solid #243052", color: "#94a3b8" }}>
+                    <th style={{ padding: 8 }}>Time</th>
+                    <th style={{ padding: 8 }}>Client</th>
+                    <th style={{ padding: 8 }}>Request</th>
+                    <th style={{ padding: 8 }}>Status</th>
+                    <th style={{ padding: 8 }}>Decision</th>
+                    <th style={{ padding: 8 }}>Reason</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </section>
-
-          {selectedEvent && (
-            <section style={{ background: "#141c33", padding: 16, borderRadius: 8 }}>
-              <h3 style={{ marginTop: 0, fontSize: 16 }}>Decision Explainability</h3>
-              <pre style={{ margin: 0, fontSize: 12, overflowX: "auto" }}>
-                {JSON.stringify(selectedEvent, null, 2)}
-              </pre>
-            </section>
+                </thead>
+                <tbody>
+                  {filteredEvents.slice(0, 50).map((ev, idx) => (
+                    <tr
+                      key={ev.id || idx}
+                      onClick={() => setSelectedEvent(ev)}
+                      style={{ borderBottom: "1px solid #1b2542", cursor: "pointer" }}
+                    >
+                      <td style={{ padding: 8 }}>{ev.timestamp || "-"}</td>
+                      <td style={{ padding: 8 }}>{ev.client_ip || "-"}</td>
+                      <td style={{ padding: 8 }}>
+                        {ev.method} {ev.path}
+                      </td>
+                      <td style={{ padding: 8 }}>{ev.status ?? "-"}</td>
+                      <td style={{ padding: 8 }}>{ev.decision || "-"}</td>
+                      <td style={{ padding: 8 }}>{ev.reason || "-"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
-        </>
+        </section>
       )}
 
       {tab === "clients" && (
-        <section style={{ background: "#141c33", padding: 16, borderRadius: 8 }}>
-          <h2 style={{ marginTop: 0, fontSize: 18 }}>Client Intelligence</h2>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-            <thead>
-              <tr style={{ textAlign: "left", borderBottom: "1px solid #243052" }}>
-                <th>Client IP</th>
-                <th>Status</th>
-                <th>Events</th>
-                <th>403s</th>
-                <th>429s</th>
-                <th>Avg Risk</th>
-                <th>Max Risk</th>
-                <th>Last Seen</th>
-              </tr>
-            </thead>
-            <tbody>
-              {clients.map((c) => (
-                <tr key={c.client_ip} style={{ borderBottom: "1px solid #1d2744" }}>
-                  <td>{c.client_ip}</td>
-                  <td>{c.status}</td>
-                  <td>{c.events_count}</td>
-                  <td>{c.blocked_count}</td>
-                  <td>{c.throttled_count}</td>
-                  <td>{c.avg_risk_score}</td>
-                  <td>{c.max_risk_score}</td>
-                  <td>{c.last_seen}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <section style={cardStyle}>
+          <h2 style={{ margin: "0 0 12px", fontSize: 16 }}>Clients</h2>
+          {clients.length === 0 ? (
+            <p style={{ color: "#94a3b8", fontSize: 13, margin: 0 }}>No client activity recorded yet.</p>
+          ) : (
+            <pre style={{ margin: 0, fontSize: 12, overflowX: "auto" }}>{JSON.stringify(clients, null, 2)}</pre>
+          )}
         </section>
       )}
 
       {tab === "incidents" && (
-        <section style={{ background: "#141c33", padding: 16, borderRadius: 8 }}>
-          <h2 style={{ marginTop: 0, fontSize: 18 }}>Security Incidents</h2>
+        <section style={cardStyle}>
+          <h2 style={{ margin: "0 0 12px", fontSize: 16 }}>Incidents</h2>
           {incidents.length === 0 ? (
-            <div style={{ opacity: 0.8 }}>No active block/throttle incidents derived yet.</div>
+            <p style={{ color: "#94a3b8", fontSize: 13, margin: 0 }}>No active or past incidents.</p>
           ) : (
-            incidents.map((inc) => (
-              <div key={inc.id} style={{ padding: "10px 0", borderBottom: "1px solid #243052" }}>
-                <strong>{inc.id}</strong> · {inc.severity} · {inc.endpoint} ({inc.reason})
-                <div style={{ fontSize: 13, opacity: 0.85 }}>
-                  Events: {inc.event_count} | Peak Risk: {inc.peak_risk_score} | Clients: {inc.clients_count} | Window: {inc.start_time} → {inc.end_time}
-                </div>
+            <pre style={{ margin: 0, fontSize: 12, overflowX: "auto" }}>{JSON.stringify(incidents, null, 2)}</pre>
+          )}
+        </section>
+      )}
+
+      {tab === "endpoints" && (
+        <section style={cardStyle}>
+          <h2 style={{ margin: "0 0 12px", fontSize: 16 }}>Endpoint Analytics</h2>
+          {endpoints.length === 0 ? (
+            <p style={{ color: "#94a3b8", fontSize: 13, margin: 0 }}>No endpoint metrics recorded yet.</p>
+          ) : (
+            <pre style={{ margin: 0, fontSize: 12, overflowX: "auto" }}>{JSON.stringify(endpoints, null, 2)}</pre>
+          )}
+        </section>
+      )}
+
+      {tab === "policies" && (
+        <section style={{ display: "grid", gap: 16 }}>
+          <form onSubmit={createPolicy} style={{ ...cardStyle, display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+            <input
+              type="text"
+              placeholder="Policy name"
+              value={newPolicyName}
+              onChange={(e) => setNewPolicyName(e.target.value)}
+              style={{ padding: "8px 10px", borderRadius: 6, background: "#0f172a", color: "#fff", border: "1px solid #334155" }}
+            />
+            <select
+              value={newPolicyAction}
+              onChange={(e) => setNewPolicyAction(e.target.value)}
+              style={{ padding: "8px 10px", borderRadius: 6, background: "#0f172a", color: "#fff", border: "1px solid #334155" }}
+            >
+              <option value="block">block</option>
+              <option value="throttle">throttle</option>
+              <option value="monitor">monitor</option>
+            </select>
+            <input
+              type="text"
+              placeholder="Short description"
+              value={newPolicyDesc}
+              onChange={(e) => setNewPolicyDesc(e.target.value)}
+              style={{ flex: 1, minWidth: 180, padding: "8px 10px", borderRadius: 6, background: "#0f172a", color: "#fff", border: "1px solid #334155" }}
+            />
+            <button
+              type="submit"
+              style={{ padding: "8px 14px", borderRadius: 6, background: "#2b4c8c", color: "#fff", border: "none", cursor: "pointer", fontWeight: 600 }}
+            >
+              Add Policy
+            </button>
+          </form>
+
+          <div style={cardStyle}>
+            <h2 style={{ margin: "0 0 12px", fontSize: 16 }}>Policies</h2>
+            {policies.length === 0 ? (
+              <p style={{ color: "#94a3b8", fontSize: 13, margin: 0 }}>No policies returned by control plane.</p>
+            ) : (
+              <div style={{ display: "grid", gap: 10 }}>
+                {policies.map((pol) => (
+                  <div
+                    key={pol.id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 12,
+                      flexWrap: "wrap",
+                      padding: 12,
+                      borderRadius: 8,
+                      border: "1px solid #243052",
+                      background: "#0f172a",
+                    }}
+                  >
+                    <div>
+                      <strong>{pol.name || pol.id}</strong>{" "}
+                      <span style={{ fontSize: 12, color: "#94a3b8" }}>({pol.action || "rule"})</span>
+                      {pol.description && <div style={{ fontSize: 12, color: "#cbd5e1" }}>{pol.description}</div>}
+                    </div>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <button
+                        type="button"
+                        onClick={() => togglePolicy(pol)}
+                        style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #334155", background: "#1e293b", color: "#fff", cursor: "pointer" }}
+                      >
+                        {pol.enabled ? "Disable" : "Enable"}
+                      </button>
+                      {pendingDeleteId === pol.id ? (
+                        <button
+                          type="button"
+                          onClick={() => deletePolicy(pol.id)}
+                          style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #dc2626", background: "#7f1d1d", color: "#fff", cursor: "pointer" }}
+                        >
+                          Confirm Delete
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setPendingDeleteId(pol.id)}
+                          style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #475569", background: "transparent", color: "#fca5a5", cursor: "pointer" }}
+                        >
+                          Delete
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
-            ))
+            )}
+          </div>
+        </section>
+      )}
+
+      {tab === "models" && (
+        <section style={cardStyle}>
+          <h2 style={{ margin: "0 0 8px", fontSize: 16 }}>ML Model Registry</h2>
+          <p style={{ color: "#94a3b8", fontSize: 13, margin: "0 0 12px" }}>
+            Active: <strong>{models.active_version || "none"}</strong> · Mode: <strong>{models.mode || "monitor"}</strong>
+          </p>
+          {(models.models || []).length === 0 ? (
+            <p style={{ color: "#94a3b8", fontSize: 13, margin: 0 }}>No registered models found.</p>
+          ) : (
+            <div style={{ display: "grid", gap: 10 }}>
+              {(models.models || []).map((m) => (
+                <div
+                  key={m.version}
+                  style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: 12, borderRadius: 8, border: "1px solid #243052", background: "#0f172a" }}
+                >
+                  <div>
+                    <strong>{m.version}</strong> · {m.algorithm || "IsolationForest"}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => activateModel(m.version)}
+                    style={{ padding: "6px 12px", borderRadius: 6, background: "#2b4c8c", color: "#fff", border: "none", cursor: "pointer" }}
+                  >
+                    {m.active ? "Active" : "Activate"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {tab === "backends" && (
+        <section style={cardStyle}>
+          <h2 style={{ margin: "0 0 12px", fontSize: 16 }}>Backends</h2>
+          {backends.length === 0 ? (
+            <p style={{ color: "#94a3b8", fontSize: 13, margin: 0 }}>No backend records available.</p>
+          ) : (
+            <pre style={{ margin: 0, fontSize: 12, overflowX: "auto" }}>{JSON.stringify(backends, null, 2)}</pre>
           )}
         </section>
       )}
 
       {tab === "audit" && (
-        <section style={{ background: "#141c33", padding: 16, borderRadius: 8 }}>
-          <h2 style={{ marginTop: 0, fontSize: 18 }}>Administrative Audit Trail</h2>
+        <section style={cardStyle}>
+          <h2 style={{ margin: "0 0 12px", fontSize: 16 }}>Audit Logs</h2>
           {auditLogs.length === 0 ? (
-            <div style={{ opacity: 0.8 }}>No policy or model changes recorded yet.</div>
+            <p style={{ color: "#94a3b8", fontSize: 13, margin: 0 }}>No audit entries recorded yet.</p>
           ) : (
-            auditLogs.map((a, i) => (
-              <div key={i} style={{ padding: "8px 0", borderBottom: "1px solid #243052", fontSize: 13 }}>
-                <strong>{a.action}</strong> on <code>{a.target}</code> by {a.actor} at {a.timestamp}
-              </div>
-            ))
+            <pre style={{ margin: 0, fontSize: 12, overflowX: "auto" }}>{JSON.stringify(auditLogs, null, 2)}</pre>
           )}
+        </section>
+      )}
+
+      {tab === "health" && (
+        <section style={cardStyle}>
+          <h2 style={{ margin: "0 0 12px", fontSize: 16 }}>System Health</h2>
+          <pre style={{ margin: 0, fontSize: 12, overflowX: "auto" }}>{JSON.stringify({ control_plane_connected: connected, ...health }, null, 2)}</pre>
         </section>
       )}
     </main>
