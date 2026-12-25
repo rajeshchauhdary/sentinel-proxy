@@ -6,11 +6,13 @@ All notable changes to SentinelProxy are recorded here in reverse chronological 
 
 ### Added
 - `PROJECT_STATUS.md` and `IMPLEMENTATION_PLAN.md` establishing the repository audit snapshot and prioritized backlog (`ef3f6fa`).
+- `CHANGELOG.md` and `DEVELOPMENT_LOG.md` tracking release and session history (`51a7974`).
 - `docs/security/SECURITY.md` and `docs/security/THREAT_MODEL.md` (moved into `docs/security/` in `74de56f`).
 - Control-plane token authentication (`CONTROL_PLANE_TOKEN` / `--token`), policy CRUD (`POST`, `PUT`, `DELETE /api/policies`), `/api/endpoints`, and dashboard Endpoint Analytics and Backend Health panels (`bae97ae`).
 - Open-source `README.md`, MIT `LICENSE`, initial `docs/` guides, and dashboard tabs (`383af5f`).
 - `config/proxy.yaml`, `database/migrations/001_full_schema.sql`, and `database/seeds/001_defaults.sql` (`ee5129f`).
 
 ### Changed
+- Rewrote `README.md` in plain open-source format with architecture diagram, ML scope notes, and doc links (`b97413b`).
 - Removed empty placeholder scaffold directories across the repository (`ee5129f`).
 - Spooling `403`/`429` security events to JSONL with async queue consumer and PostgreSQL fallback (`5c91243`, `320e65b`, `b2cf827`, `c1cea45`).
