@@ -15,3 +15,5 @@ Snapshot date: 2026-12-25 (repository HEAD `5642d37` on `main`).
 - ML anomaly scoring uses an unsupervised Isolation Forest baseline (`isoforest-v1`), not a supervised attack classifier.
 
 - **SYNC (2026-12-25 / `780e3f0`):** Screenshots (`homepage.png`, `dashboard-overview.png`) committed and linked in `README.md`; CI checks green.
+
+- **FAILURE INJECTION (2026-12-25):** ML scorer fail-open verified (`200`, `ml_errors: 1`); live Redis fallback still needs a `REDIS_ENABLED=true` run.

@@ -32,3 +32,5 @@ All notable changes to SentinelProxy are recorded here in reverse chronological 
 - Reconciled `PROJECT_STATUS.md` and `IMPLEMENTATION_PLAN.md` status labels against `780e3f0`.
 
 - 2026-12-25: Verified `control-plane/server.py` feedback API (`GET /api/feedback`, `POST /api/events/<id>/feedback` with 400/201 validation) and JSONL audit persistence across handler restarts.
+
+- 2026-12-25 failure injection (Compose, `ml_mode=monitor`, `redis=disabled`): baseline `200`, `ml-down` `200` (`ml_errors: 1`, `allowed: 3`, `dropped_events: 0`), `redis-down` `200` (not a live Redis fallback test because `redis=disabled` in proxy config; `redis_fallbacks: 0`).

@@ -21,3 +21,5 @@ Current verification commands, live smoke findings, baseline timing notes, and g
 ## Concurrent `ML_MODE` Smoke (2026-12-25)
 
 - Docker Compose (`4` workers, `30` requests/mode against `http://127.0.0.1:8080/health`, pre-baked `ml-scorer`): `monitor` `33.0 RPS` (`114.72ms` avg, `{200: 30}`), `shadow` `31.5 RPS` (`122.11ms` avg, `{200: 30}`), `enforce` `36.1 RPS` (`105.59ms` avg, `{200: 30}`).
+
+- 2026-12-25 failure injection (Compose, `ml_mode=monitor`, `redis=disabled`): baseline `200`, `ml-down` `200` (`ml_errors: 1`, `allowed: 3`, `dropped_events: 0`), `redis-down` `200` (not a live Redis fallback test because `redis=disabled` in proxy config; `redis_fallbacks: 0`).
