@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
+import "./globals.css";
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
-      <body style={{ fontFamily: "system-ui, sans-serif", margin: 0, background: "#0b1020", color: "#e6edf3" }}>
+      <body className="bg-[#141416] text-[#E8DEC8] antialiased">
         {children}
       </body>
     </html>

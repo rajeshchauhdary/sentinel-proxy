@@ -272,3 +272,7 @@ Core proxy, control plane, ML fail-open, Redis fail-open, persistent JSONL feedb
 ## 26. MIT License
 
 This project is released under the **MIT License**.
+
+## Dashboard & UI Refinements
+- Kept `#topology` hero headline on a single line, balanced `#config` / `#run` section headers, and preserved SVG flow animations with charcoal, sand, and electric-blue accents.
+- Scoped `/dashboard` (`OperatorConsole`) styling for `.event-row-rich`, `.audit-row`, `.policy-grid`, `.policy-preview`, and `.event-inspector` without altering core proxy/telemetry logic.
