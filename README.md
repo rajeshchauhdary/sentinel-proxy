@@ -276,3 +276,15 @@ This project is released under the **MIT License**.
 ## Dashboard & UI Refinements
 - Kept `#topology` hero headline on a single line, balanced `#config` / `#run` section headers, and preserved SVG flow animations with charcoal, sand, and electric-blue accents.
 - Scoped `/dashboard` (`OperatorConsole`) styling for `.event-row-rich`, `.audit-row`, `.policy-grid`, `.policy-preview`, and `.event-inspector` without altering core proxy/telemetry logic.
+
+### Public Product Homepage (/)
+![SentinelProxy Homepage](docs/screenshots/homepage.png)
+
+### Security Monitoring Dashboard (/dashboard)
+![SentinelProxy Dashboard Overview](docs/screenshots/dashboard-overview.png)
+
+### Environment & Configuration
+![SentinelProxy Environment](docs/screenshots/environment.png)
+
+### System & Service Status
+![SentinelProxy Status](docs/screenshots/status.png)
