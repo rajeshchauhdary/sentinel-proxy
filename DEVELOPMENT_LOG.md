@@ -5,3 +5,5 @@
 - SESSION-002: Verified Phase 0 doc sync commit on main, ran secret/date scans, and scaffolded Phase 1-2 V2 checklists.
 
 - SESSION-003: Verified Go tests passing, fixed control-plane pytest timeout on Windows, scrubbed remaining calendar dates from docs, and synced main.
+
+- SESSION-004: Verified CI 2/2 green on main, fixed Windows subprocess env inheritance in pytest, and re-ran local suite.
