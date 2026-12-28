@@ -17,3 +17,5 @@
 - SESSION-009: Fixed UTF-8 BOM parsing in validate_manifest.py, verified manifest validation, ran uncached Go tests, and confirmed tsc passes.
 
 - SESSION-010: Built V2 feature/label prep module and pytest suite; verified pytest, Go tests, and tsc pass before pushing main.
+
+- SESSION-011: Implemented group-aware split & baseline evaluation runner, added adversarial ML edge-case tests, and verified manifest, pytest, Go, tsc, and no-date checks.

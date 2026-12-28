@@ -18,3 +18,5 @@
 - CHANGE-010: Added dataset manifest validator (with utf-8-sig BOM handling), V2 policy profile definitions (SHADOW supervised default), and Go adversarial framing test scaffold.
 
 - CHANGE-011: Added V2 request-time feature extraction and label normalization module (ml/training/prepare_features_v2.py) plus pytest coverage for V2 ML labels and SHADOW policy profiles.
+
+- CHANGE-012: Added leakage-safe group-aware splitter and baseline metric evaluator (ml/evaluation/evaluate_baselines_v2.py) plus adversarial ML edge-case pytest tests.
