@@ -38,3 +38,5 @@
 - CHANGE-020: Installed pytest and scikit-learn in v2-security-ml.yml CI workflow and invoked python -m pytest.
 
 - CHANGE-021: Removed pip cache dependency auto-detection from v2-security-ml.yml where no root requirements.txt or pyproject.toml exists.
+
+- CHANGE-022: Added dashboard-typecheck job to v2-security-ml.yml so TypeScript type safety is enforced in CI alongside Python hygiene and pytest.
