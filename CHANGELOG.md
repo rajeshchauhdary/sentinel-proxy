@@ -22,3 +22,5 @@
 - CHANGE-012: Added leakage-safe group-aware splitter and baseline metric evaluator (ml/evaluation/evaluate_baselines_v2.py) plus adversarial ML edge-case pytest tests.
 
 - CHANGE-013: Added supervised candidate evaluator (ml/training/train_supervised_v2.py) and stripped date/phase/step labels from docs.
+
+- CHANGE-014: Added explainability and feature-drift helpers (ml/evaluation/monitor_explain_v2.py) and pytest coverage for monitoring and supervised evaluation.

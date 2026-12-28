@@ -21,3 +21,5 @@
 - SESSION-011: Implemented group-aware split & baseline evaluation runner, added adversarial ML edge-case tests, and verified manifest, pytest, Go, tsc, and no-date checks.
 
 - SESSION-012: Enforced no-dates/no-phase/no-step text across docs, added supervised candidate evaluation module, and verified pytest, Go tests, and tsc.
+
+- SESSION-013: Added explanation/drift helpers and tests; verified zero calendar dates or phase/step markers in docs, pytest, Go tests, and tsc.
