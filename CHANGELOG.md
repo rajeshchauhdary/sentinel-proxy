@@ -26,3 +26,5 @@
 - CHANGE-014: Added explainability and feature-drift helpers (ml/evaluation/monitor_explain_v2.py) and pytest coverage for monitoring and supervised evaluation.
 
 - CHANGE-015: Added supply-chain audit runner (scripts/security/supply_chain_audit.py) and increased LinearSVC max_iter to avoid convergence warnings on small test sets.
+
+- CHANGE-016: Added behavioral feature extraction, policy guard validation, SECURITY.md, CONTRIBUTING.md, and pytest coverage.

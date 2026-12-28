@@ -25,3 +25,5 @@
 - SESSION-013: Added explanation/drift helpers and tests; verified zero calendar dates or phase/step markers in docs, pytest, Go tests, and tsc.
 
 - SESSION-014: Added supply-chain audit runner, silenced LinearSVC convergence warning, and verified audit, pytest, Go tests, and tsc pass.
+
+- SESSION-015: Implemented behavioral feature & policy guard checks, authored SECURITY.md and CONTRIBUTING.md, and verified supply-chain audit, pytest, Go, and tsc.
