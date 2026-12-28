@@ -16,3 +16,5 @@
 - CHANGE-009: Built bin\sentinel.exe from proxy\cmd\sentinel and verified live adversarial HTTP socket checks (traversal, CL+TE framing, spoofed forwarding headers, rate-limit burst).
 
 - CHANGE-010: Added dataset manifest validator (with utf-8-sig BOM handling), V2 policy profile definitions (SHADOW supervised default), and Go adversarial framing test scaffold.
+
+- CHANGE-011: Added V2 request-time feature extraction and label normalization module (ml/training/prepare_features_v2.py) plus pytest coverage for V2 ML labels and SHADOW policy profiles.

@@ -15,3 +15,5 @@
 - SESSION-008: Resolved WinError 10061 by building sentinel.exe before live socket adversarial testing; confirmed Go tests and tsc pass.
 
 - SESSION-009: Fixed UTF-8 BOM parsing in validate_manifest.py, verified manifest validation, ran uncached Go tests, and confirmed tsc passes.
+
+- SESSION-010: Built V2 feature/label prep module and pytest suite; verified pytest, Go tests, and tsc pass before pushing main.
