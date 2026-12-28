@@ -40,3 +40,5 @@
 - CHANGE-021: Removed pip cache dependency auto-detection from v2-security-ml.yml where no root requirements.txt or pyproject.toml exists.
 
 - CHANGE-022: Added dashboard-typecheck job to v2-security-ml.yml so TypeScript type safety is enforced in CI alongside Python hygiene and pytest.
+
+- CHANGE-023: Added Go unit tests for ambiguous CL+TE framing detection and untrusted peer IP resolution in proxy/cmd/sentinel/security_guards_test.go.
