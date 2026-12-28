@@ -36,3 +36,5 @@
 - CHANGE-019: Added raw-socket TE+TE and CRLF adversarial proxy test and V2 security/ML GitHub Actions workflow.
 
 - CHANGE-020: Installed pytest and scikit-learn in v2-security-ml.yml CI workflow and invoked python -m pytest.
+
+- CHANGE-021: Removed pip cache dependency auto-detection from v2-security-ml.yml where no root requirements.txt or pyproject.toml exists.
