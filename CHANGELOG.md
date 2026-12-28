@@ -34,3 +34,5 @@
 - CHANGE-018: Added adversarial security tests covering SSRF backend URL validation, trusted-proxy XFF parsing, CL+TE framing detection, and control-plane auth/CRLF rejection.
 
 - CHANGE-019: Added raw-socket TE+TE and CRLF adversarial proxy test and V2 security/ML GitHub Actions workflow.
+
+- CHANGE-020: Installed pytest and scikit-learn in v2-security-ml.yml CI workflow and invoked python -m pytest.

@@ -33,3 +33,5 @@
 - SESSION-017: Added adversarial security test suite and verified supply-chain audit, pytest, Go tests, and tsc pass.
 
 - SESSION-018: Added raw-socket adversarial tests and CI workflow; verified supply-chain audit, 21 pytest cases, Go tests, and tsc pass.
+
+- SESSION-019: Fixed CI pytest missing binary error in v2-security-ml.yml and re-verified local audit, pytest, Go tests, and tsc.
