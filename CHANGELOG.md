@@ -28,3 +28,5 @@
 - CHANGE-015: Added supply-chain audit runner (scripts/security/supply_chain_audit.py) and increased LinearSVC max_iter to avoid convergence warnings on small test sets.
 
 - CHANGE-016: Added behavioral feature extraction, policy guard validation, SECURITY.md, CONTRIBUTING.md, and pytest coverage.
+
+- CHANGE-017: Added A/B/C/D experiment matrix evaluator and policy rollback validation tests.
