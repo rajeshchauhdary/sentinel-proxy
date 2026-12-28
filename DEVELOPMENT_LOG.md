@@ -13,3 +13,5 @@
 - SESSION-007: Completed adversarial Go proxy & DB/doc checks; noted Windows cgo is disabled so -race is skipped locally.
 
 - SESSION-008: Resolved WinError 10061 by building sentinel.exe before live socket adversarial testing; confirmed Go tests and tsc pass.
+
+- SESSION-009: Fixed UTF-8 BOM parsing in validate_manifest.py, verified manifest validation, ran uncached Go tests, and confirmed tsc passes.

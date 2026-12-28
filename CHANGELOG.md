@@ -14,3 +14,5 @@
 - CHANGE-008: Verified Go tests (without cgo -race), ran live adversarial HTTP proxy checks (traversal, CL+TE smuggling, header spoofing, burst), and validated SQL TIMESTAMPTZ and TypeScript types.
 
 - CHANGE-009: Built bin\sentinel.exe from proxy\cmd\sentinel and verified live adversarial HTTP socket checks (traversal, CL+TE framing, spoofed forwarding headers, rate-limit burst).
+
+- CHANGE-010: Added dataset manifest validator (with utf-8-sig BOM handling), V2 policy profile definitions (SHADOW supervised default), and Go adversarial framing test scaffold.

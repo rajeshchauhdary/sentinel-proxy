@@ -1,0 +1,35 @@
+﻿{
+  "schema_version": "1.0",
+  "active_profile": "BALANCED",
+  "rollback_profile": "BALANCED",
+  "profiles": {
+    "LEARNING": {
+      "supervised_mode": "SHADOW",
+      "isolation_forest_mode": "MONITOR",
+      "rate_limit_rpm": 240,
+      "rate_limit_burst": 80,
+      "require_admin_token": true
+    },
+    "BALANCED": {
+      "supervised_mode": "SHADOW",
+      "isolation_forest_mode": "MONITOR",
+      "rate_limit_rpm": 120,
+      "rate_limit_burst": 60,
+      "require_admin_token": true
+    },
+    "STRICT": {
+      "supervised_mode": "SHADOW",
+      "isolation_forest_mode": "ENFORCE",
+      "rate_limit_rpm": 60,
+      "rate_limit_burst": 20,
+      "require_admin_token": true
+    },
+    "CUSTOM": {
+      "supervised_mode": "SHADOW",
+      "isolation_forest_mode": "MONITOR",
+      "rate_limit_rpm": 120,
+      "rate_limit_burst": 60,
+      "require_admin_token": true
+    }
+  }
+}
