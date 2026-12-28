@@ -47,7 +47,7 @@ def evaluate_supervised_candidates(records: Sequence[Dict]) -> Dict[str, Dict[st
             "logistic_regression": LogisticRegression(max_iter=500),
             "random_forest": RandomForestClassifier(n_estimators=50, random_state=42),
             "extra_trees": ExtraTreesClassifier(n_estimators=50, random_state=42),
-            "linear_svm": LinearSVC(random_state=42),
+            "linear_svm": LinearSVC(max_iter=5000, random_state=42),
         }
         for name, clf in candidates.items():
             clf.fit(X_tr, y_tr)

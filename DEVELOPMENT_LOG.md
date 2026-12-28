@@ -23,3 +23,5 @@
 - SESSION-012: Enforced no-dates/no-phase/no-step text across docs, added supervised candidate evaluation module, and verified pytest, Go tests, and tsc.
 
 - SESSION-013: Added explanation/drift helpers and tests; verified zero calendar dates or phase/step markers in docs, pytest, Go tests, and tsc.
+
+- SESSION-014: Added supply-chain audit runner, silenced LinearSVC convergence warning, and verified audit, pytest, Go tests, and tsc pass.

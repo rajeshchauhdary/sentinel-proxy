@@ -24,3 +24,5 @@
 - CHANGE-013: Added supervised candidate evaluator (ml/training/train_supervised_v2.py) and stripped date/phase/step labels from docs.
 
 - CHANGE-014: Added explainability and feature-drift helpers (ml/evaluation/monitor_explain_v2.py) and pytest coverage for monitoring and supervised evaluation.
+
+- CHANGE-015: Added supply-chain audit runner (scripts/security/supply_chain_audit.py) and increased LinearSVC max_iter to avoid convergence warnings on small test sets.
