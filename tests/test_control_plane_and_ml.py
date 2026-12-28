@@ -42,11 +42,11 @@ def test_control_plane_feedback_audit_and_auth():
                 "--token", token,
             ],
             env={
-                "PATH": os.environ.get("PATH", ""),
-                "PYTHONPATH": str(ROOT),
-                "SENTINEL_FEEDBACK_LOG": str(fb_log),
-                "SENTINEL_AUDIT_LOG": str(audit_log),
-            },
+                    **os.environ,
+                    "PYTHONPATH": str(ROOT),
+                    "SENTINEL_FEEDBACK_LOG": str(fb_log),
+                    "SENTINEL_AUDIT_LOG": str(audit_log),
+                },
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
@@ -54,7 +54,7 @@ def test_control_plane_feedback_audit_and_auth():
             base = f"http://127.0.0.1:{port}"
             for _ in range(30):
                 try:
-                    with urllib.request.urlopen(f"{base}/api/health", timeout=1) as r:
+                    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"{base}/api/health", timeout=1) as r:
                         if r.status == 200:
                             break
                 except Exception:
@@ -68,7 +68,7 @@ def test_control_plane_feedback_audit_and_auth():
                 method="POST",
             )
             try:
-                urllib.request.urlopen(req_unauth, timeout=2)
+                urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req_unauth, timeout=2)
                 raise AssertionError("expected 401/403 without token")
             except urllib.error.HTTPError as e:
                 assert e.code in (401, 403)
@@ -80,15 +80,15 @@ def test_control_plane_feedback_audit_and_auth():
                 headers={"Content-Type": "application/json", "X-Sentinel-Token": token},
                 method="POST",
             )
-            with urllib.request.urlopen(req_ok, timeout=2) as r:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req_ok, timeout=2) as r:
                 assert r.status in (200, 201)
 
-            with urllib.request.urlopen(f"{base}/api/feedback", timeout=2) as r:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"{base}/api/feedback", timeout=2) as r:
                 payload = json.loads(r.read().decode())
                 items = payload.get("feedback", payload if isinstance(payload, list) else [])
                 assert any(x.get("event_id") == "evt-1" for x in items)
 
-            with urllib.request.urlopen(f"{base}/api/audit", timeout=2) as r:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"{base}/api/audit", timeout=2) as r:
                 audit_payload = json.loads(r.read().decode())
                 logs = audit_payload.get("audit_logs", audit_payload.get("audit", []))
                 assert any(x.get("action") == "event_feedback_recorded" or "feedback" in json.dumps(x) for x in logs)

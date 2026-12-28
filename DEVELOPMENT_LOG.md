@@ -7,3 +7,5 @@
 - SESSION-003: Verified Go tests passing, fixed control-plane pytest timeout on Windows, scrubbed remaining calendar dates from docs, and synced main.
 
 - SESSION-004: Verified CI 2/2 green on main, fixed Windows subprocess env inheritance in pytest, and re-ran local suite.
+
+- SESSION-005: Fixed Windows subprocess env and loopback proxy handling in test_control_plane_feedback_audit_and_auth; verified pytest pass.

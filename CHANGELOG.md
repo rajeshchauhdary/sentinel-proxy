@@ -8,3 +8,5 @@
 - CHANGE-004: Fixed Windows PATH handling in control-plane pytest subprocess test, synced V2 root docs, and removed calendar dates from docker and testing docs.
 
 - CHANGE-005: Inherited full process environment in control-plane pytest subprocess so Windows socket/runtime variables resolve cleanly.
+
+- CHANGE-006: Inherited full os.environ and bypassed system HTTP proxy for loopback calls in control-plane pytest test.
