@@ -9,3 +9,5 @@
 - SESSION-004: Verified CI 2/2 green on main, fixed Windows subprocess env inheritance in pytest, and re-ran local suite.
 
 - SESSION-005: Fixed Windows subprocess env and loopback proxy handling in test_control_plane_feedback_audit_and_auth; verified pytest pass.
+
+- SESSION-007: Completed adversarial Go proxy & DB/doc checks; noted Windows cgo is disabled so -race is skipped locally.
