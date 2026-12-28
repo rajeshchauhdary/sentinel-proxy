@@ -1,0 +1,26 @@
+﻿{
+  "schema_version": "1.0",
+  "datasets": [
+    {
+      "name": "waf_data_v2",
+      "source_url": "https://huggingface.co/datasets/puyang2025/waf_data_v2",
+      "task": "http_request_binary_baseline",
+      "status": "pending_verification",
+      "notes": "Verify split counts, license, duplicates, and keep raw parquet outside Git."
+    },
+    {
+      "name": "modsec_wp_v2",
+      "source_url": "https://zenodo.org/records/21872151",
+      "task": "http_request_family_candidate",
+      "status": "pending_verification",
+      "notes": "Deduplicate and apply group-aware splits; verify redistribution license."
+    },
+    {
+      "name": "biblio_us17",
+      "source_url": "https://doi.org/10.12795/11441/148254",
+      "task": "generalization_sequence_only",
+      "status": "pending_verification",
+      "notes": "Missing timestamps must remain NULL; no fabricated dates."
+    }
+  ]
+}
