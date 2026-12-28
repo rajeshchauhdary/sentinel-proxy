@@ -44,3 +44,5 @@
 - CHANGE-023: Added Go unit tests for ambiguous CL+TE framing detection and untrusted peer IP resolution in proxy/cmd/sentinel/security_guards_test.go.
 
 - CHANGE-024: Verified staged dataset manifests and completed group-aware baseline/supervised matrix evaluation prior to shadow promotion review.
+
+- CHANGE-025: Added JSONL/CSV loader and --input / --group-key CLI arguments to ml/evaluation/evaluate_baselines_v2.py.

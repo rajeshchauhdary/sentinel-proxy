@@ -1,6 +1,9 @@
-﻿import hashlib
+﻿import argparse
+import csv
+import hashlib
 import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, Iterable, List, Sequence, Tuple
 
 def group_key_for_request(method: str, path: str, query: str = "", source_group: str = "") -> str:
@@ -77,18 +80,46 @@ def evaluate_rule_baseline(records: Iterable[Dict]) -> Dict[str, float]:
         return {"accuracy": 0.0, "precision": 0.0, "recall": 0.0, "f1": 0.0, "fpr": 0.0, "fnr": 0.0}
     return compute_binary_metrics(y_true, y_pred)
 
+def load_records(path: Path, group_key: str = "group_id") -> List[Dict]:
+    suffix = path.suffix.lower()
+    rows: List[Dict] = []
+    if suffix == ".jsonl":
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            if line.strip():
+                rec = json.loads(line)
+                if group_key and group_key != "group_id" and group_key in rec:
+                    rec["group_id"] = rec[group_key]
+                rows.append(rec)
+    elif suffix == ".csv":
+        with path.open("r", encoding="utf-8-sig", newline="") as f:
+            for rec in csv.DictReader(f):
+                if group_key and group_key != "group_id" and group_key in rec:
+                    rec["group_id"] = rec[group_key]
+                rows.append(rec)
+    else:
+        raise ValueError(f"Unsupported dataset format: {suffix}")
+    return rows
+
 def main() -> int:
-    sample = [
-        {"method": "GET", "path": "/health", "query": "", "group_id": "g1", "canonical_label": "NORMAL"},
-        {"method": "GET", "path": "/health", "query": "x=1", "group_id": "g1", "canonical_label": "NORMAL"},
-        {"method": "GET", "path": "/.env", "query": "", "group_id": "g2", "canonical_label": "OTHER_SUPPORTED_ATTACK"},
-        {"method": "GET", "path": "/%2e%2e/etc/passwd", "query": "", "group_id": "g3", "canonical_label": "PATH_TRAVERSAL"},
-        {"method": "POST", "path": "/api/items", "query": "", "group_id": "g4", "canonical_label": "NORMAL"},
-        {"method": "GET", "path": "/search", "query": "q=<script>1</script>", "group_id": "g5", "canonical_label": "XSS"},
-    ]
-    tr, va, te = split_group_aware(sample)
+    parser = argparse.ArgumentParser(description="Evaluate SentinelProxy V2 rule baseline with group-aware splits")
+    parser.add_argument("--input", type=Path, default=None, help="Optional JSONL or CSV dataset path")
+    parser.add_argument("--group-key", default="group_id", help="Field name used for leakage-safe grouping")
+    args = parser.parse_args()
+
+    if args.input:
+        records = load_records(args.input, group_key=args.group_key)
+    else:
+        records = [
+            {"method": "GET", "path": "/health", "query": "", "group_id": "g1", "canonical_label": "NORMAL"},
+            {"method": "GET", "path": "/health", "query": "x=1", "group_id": "g1", "canonical_label": "NORMAL"},
+            {"method": "GET", "path": "/.env", "query": "", "group_id": "g2", "canonical_label": "OTHER_SUPPORTED_ATTACK"},
+            {"method": "GET", "path": "/%2e%2e/etc/passwd", "query": "", "group_id": "g3", "canonical_label": "PATH_TRAVERSAL"},
+            {"method": "POST", "path": "/api/items", "query": "", "group_id": "g4", "canonical_label": "NORMAL"},
+            {"method": "GET", "path": "/search", "query": "q=<script>1</script>", "group_id": "g5", "canonical_label": "XSS"},
+        ]
+    tr, va, te = split_group_aware(records)
     metrics = evaluate_rule_baseline(tr + va + te)
-    print(json.dumps({"splits": [len(tr), len(va), len(te)], "rule_baseline_metrics": metrics}, indent=2))
+    print(json.dumps({"records": len(records), "splits": [len(tr), len(va), len(te)], "rule_baseline_metrics": metrics}, indent=2))
     return 0
 
 if __name__ == "__main__":

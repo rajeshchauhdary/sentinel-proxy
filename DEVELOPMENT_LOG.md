@@ -43,3 +43,5 @@
 - SESSION-022: Added security guard Go tests and re-verified supply-chain audit, pytest, Go tests, and TypeScript typecheck.
 
 - SESSION-023: Confirmed clean working tree, ran V2 matrix smoke check, and gated SHADOW promotion on real dataset ingestion.
+
+- SESSION-024: Added CLI dataset loader to evaluate_baselines_v2.py and re-verified supply-chain audit, pytest, Go tests, and tsc.
