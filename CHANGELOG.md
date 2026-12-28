@@ -32,3 +32,5 @@
 - CHANGE-017: Added A/B/C/D experiment matrix evaluator and policy rollback validation tests.
 
 - CHANGE-018: Added adversarial security tests covering SSRF backend URL validation, trusted-proxy XFF parsing, CL+TE framing detection, and control-plane auth/CRLF rejection.
+
+- CHANGE-019: Added raw-socket TE+TE and CRLF adversarial proxy test and V2 security/ML GitHub Actions workflow.

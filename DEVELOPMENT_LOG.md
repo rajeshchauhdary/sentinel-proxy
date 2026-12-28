@@ -31,3 +31,5 @@
 - SESSION-016: Implemented experiment matrix comparison and rollback validation tests; verified supply-chain audit, pytest, Go tests, and tsc.
 
 - SESSION-017: Added adversarial security test suite and verified supply-chain audit, pytest, Go tests, and tsc pass.
+
+- SESSION-018: Added raw-socket adversarial tests and CI workflow; verified supply-chain audit, 21 pytest cases, Go tests, and tsc pass.
