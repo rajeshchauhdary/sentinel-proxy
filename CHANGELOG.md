@@ -20,3 +20,5 @@
 - CHANGE-011: Added V2 request-time feature extraction and label normalization module (ml/training/prepare_features_v2.py) plus pytest coverage for V2 ML labels and SHADOW policy profiles.
 
 - CHANGE-012: Added leakage-safe group-aware splitter and baseline metric evaluator (ml/evaluation/evaluate_baselines_v2.py) plus adversarial ML edge-case pytest tests.
+
+- CHANGE-013: Added supervised candidate evaluator (ml/training/train_supervised_v2.py) and stripped date/phase/step labels from docs.

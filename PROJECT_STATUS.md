@@ -3,7 +3,7 @@
 Status scale: IMPLEMENTED AND VERIFIED | IMPLEMENTED, NOT VERIFIED | PARTIALLY IMPLEMENTED | NOT STARTED | BLOCKED
 
 ## Current Phase
-Phase 0 (Audit & Documentation Alignment) in progress for SentinelProxy V2.
+(Audit & Documentation Alignment) in progress for SentinelProxy V2.
 
 ## Feature Status
 - Go reverse proxy and demo backend: IMPLEMENTED, NOT VERIFIED

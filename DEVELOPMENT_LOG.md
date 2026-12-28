@@ -1,8 +1,8 @@
 ﻿# Development Log
 
-- SESSION-001: Verified screenshot renaming and commit sync on main; reviewed V2 specification scope, security priorities, supervised ML boundaries, and documentation rules. Next: run local Phase 0 repository, test, and compose checks.
+- SESSION-001: Verified screenshot renaming and commit sync on main; reviewed V2 specification scope, security priorities, supervised ML boundaries, and documentation rules. Next: run local repository, test, and compose checks.
 
-- SESSION-002: Verified Phase 0 doc sync commit on main, ran secret/date scans, and scaffolded Phase 1-2 V2 checklists.
+- SESSION-002: Verified doc sync commit on main, ran secret/date scans, and scaffolded 2 V2 checklists.
 
 - SESSION-003: Verified Go tests passing, fixed control-plane pytest timeout on Windows, scrubbed remaining calendar dates from docs, and synced main.
 
@@ -19,3 +19,5 @@
 - SESSION-010: Built V2 feature/label prep module and pytest suite; verified pytest, Go tests, and tsc pass before pushing main.
 
 - SESSION-011: Implemented group-aware split & baseline evaluation runner, added adversarial ML edge-case tests, and verified manifest, pytest, Go, tsc, and no-date checks.
+
+- SESSION-012: Enforced no-dates/no-phase/no-step text across docs, added supervised candidate evaluation module, and verified pytest, Go tests, and tsc.
