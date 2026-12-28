@@ -12,3 +12,5 @@
 - CHANGE-006: Inherited full os.environ and bypassed system HTTP proxy for loopback calls in control-plane pytest test.
 
 - CHANGE-008: Verified Go tests (without cgo -race), ran live adversarial HTTP proxy checks (traversal, CL+TE smuggling, header spoofing, burst), and validated SQL TIMESTAMPTZ and TypeScript types.
+
+- CHANGE-009: Built bin\sentinel.exe from proxy\cmd\sentinel and verified live adversarial HTTP socket checks (traversal, CL+TE framing, spoofed forwarding headers, rate-limit burst).

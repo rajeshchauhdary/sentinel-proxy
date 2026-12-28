@@ -11,3 +11,5 @@
 - SESSION-005: Fixed Windows subprocess env and loopback proxy handling in test_control_plane_feedback_audit_and_auth; verified pytest pass.
 
 - SESSION-007: Completed adversarial Go proxy & DB/doc checks; noted Windows cgo is disabled so -race is skipped locally.
+
+- SESSION-008: Resolved WinError 10061 by building sentinel.exe before live socket adversarial testing; confirmed Go tests and tsc pass.
