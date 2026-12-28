@@ -42,3 +42,5 @@
 - CHANGE-022: Added dashboard-typecheck job to v2-security-ml.yml so TypeScript type safety is enforced in CI alongside Python hygiene and pytest.
 
 - CHANGE-023: Added Go unit tests for ambiguous CL+TE framing detection and untrusted peer IP resolution in proxy/cmd/sentinel/security_guards_test.go.
+
+- CHANGE-024: Verified staged dataset manifests and completed group-aware baseline/supervised matrix evaluation prior to shadow promotion review.
