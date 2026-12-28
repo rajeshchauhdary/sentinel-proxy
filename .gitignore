@@ -42,3 +42,11 @@ Thumbs.db
 docs/internship/
 bin/
 dashboard/tsconfig.tsbuildinfo
+
+# Local ML datasets (keep manifests tracked)
+data/*
+!data/manifests/
+data/manifests/*
+!data/manifests/sources.manifest.json
+*.parquet
+*.jsonl

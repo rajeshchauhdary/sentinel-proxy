@@ -48,3 +48,5 @@
 - CHANGE-025: Added JSONL/CSV loader and --input / --group-key CLI arguments to ml/evaluation/evaluate_baselines_v2.py.
 
 - CHANGE-026: Added pytest coverage for BOM-prefixed JSONL, CSV group-key mapping, and invalid format rejection in tests/test_v2_baseline_loader.py.
+
+- CHANGE-027: Ignored local Parquet/JSONL dataset dumps under data/ while keeping data/manifests/sources.manifest.json tracked.
