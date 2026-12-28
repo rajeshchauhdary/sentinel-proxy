@@ -4,3 +4,5 @@
 - CHANGE-002: Aligned documentation plan with SentinelProxy V2 master specification, enforcing sequential IDs and removing calendar dates from docs.
 
 - CHANGE-003: Added starter dataset source manifest, security review checklist, and supervised ML plan for SentinelProxy V2.
+
+- CHANGE-004: Fixed Windows PATH handling in control-plane pytest subprocess test, synced V2 root docs, and removed calendar dates from docker and testing docs.

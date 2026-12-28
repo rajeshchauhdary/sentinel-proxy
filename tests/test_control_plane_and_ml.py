@@ -1,3 +1,4 @@
+import os
 import json
 import subprocess
 import sys
@@ -41,7 +42,7 @@ def test_control_plane_feedback_audit_and_auth():
                 "--token", token,
             ],
             env={
-                "PATH": "/usr/bin:/bin",
+                "PATH": os.environ.get("PATH", ""),
                 "PYTHONPATH": str(ROOT),
                 "SENTINEL_FEEDBACK_LOG": str(fb_log),
                 "SENTINEL_AUDIT_LOG": str(audit_log),

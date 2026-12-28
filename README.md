@@ -288,3 +288,8 @@ This project is released under the **MIT License**.
 
 ### System & Service Status
 ![SentinelProxy Status](docs/screenshots/status.png)
+
+## V2 Scope & ML Honesty
+- isoforest-v1 remains the unsupervised anomaly baseline; supervised models start in SHADOW mode and never block on their own.
+- SentinelProxy does not replace Cloudflare, an enterprise WAF, or upstream DDoS scrubbing.
+- Redact secrets, tokens, and unnecessary bodies in logs; verify trusted-proxy forwarding headers.

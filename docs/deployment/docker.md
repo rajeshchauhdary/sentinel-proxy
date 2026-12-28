@@ -5,7 +5,7 @@ SentinelProxy includes `docker-compose.yml` for multi-service orchestration (`po
 ## Verification Status
 
 - Configuration & images: `docker compose config` parses cleanly; `docker compose up -d --remove-orphans` brings up all six services with `golang:1.27-alpine` for `backend` and `proxy` and `scikit-learn==1.9.0` pinned for `ml-scorer`.
-- Live readiness findings (2026-12-25): after fixing the `backend` volume mount, `proxy` command, Go 1.27 toolchain requirement, and `scikit-learn` pickle compatibility, all six containers stayed `Up` (`postgres` and `redis` healthy), `http://127.0.0.1:8080/health` returned `healthy`, and `control-plane` reported `"proxy_reachable": true`.
+- Live readiness findings : after fixing the `backend` volume mount, `proxy` command, Go 1.27 toolchain requirement, and `scikit-learn` pickle compatibility, all six containers stayed `Up` (`postgres` and `redis` healthy), `http://127.0.0.1:8080/health` returned `healthy`, and `control-plane` reported `"proxy_reachable": true`.
 - Remaining optional checks: restart-cycle resilience and `ml-scorer` image pre-baking so startup does not run `pip install`.
 
 ## Local WSL Checks
