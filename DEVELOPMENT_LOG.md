@@ -29,3 +29,5 @@
 - SESSION-015: Implemented behavioral feature & policy guard checks, authored SECURITY.md and CONTRIBUTING.md, and verified supply-chain audit, pytest, Go, and tsc.
 
 - SESSION-016: Implemented experiment matrix comparison and rollback validation tests; verified supply-chain audit, pytest, Go tests, and tsc.
+
+- SESSION-017: Added adversarial security test suite and verified supply-chain audit, pytest, Go tests, and tsc pass.

@@ -30,3 +30,5 @@
 - CHANGE-016: Added behavioral feature extraction, policy guard validation, SECURITY.md, CONTRIBUTING.md, and pytest coverage.
 
 - CHANGE-017: Added A/B/C/D experiment matrix evaluator and policy rollback validation tests.
+
+- CHANGE-018: Added adversarial security tests covering SSRF backend URL validation, trusted-proxy XFF parsing, CL+TE framing detection, and control-plane auth/CRLF rejection.
